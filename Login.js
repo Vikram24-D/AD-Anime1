@@ -1,13 +1,16 @@
 const USERS_STORAGE_KEY = "animedex_users";
 const SESSION_STORAGE_KEY = "animedex_session";
 const LOGIN_GUARD_KEY = "animedex_login_guard";
+const SUPABASE_CFG_STORAGE_KEY = "animedex_supabase_cfg";
 
 const PBKDF2_ITERATIONS = 120000;
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MS = 60 * 1000;
+const OTP_RESEND_COOLDOWN_SEC = 60;
 const SESSION_SHORT_MS = 2 * 60 * 60 * 1000;
 const SESSION_REMEMBER_MS = 24 * 60 * 60 * 1000;
 const GUEST_SESSION_MS = 60 * 60 * 1000;
+const RESERVED_ADMIN_EMAIL = "admin@gmail.com";
 
 const COMMON_WEAK_PASSWORDS = new Set([
   "123456",
@@ -20,8 +23,6 @@ const COMMON_WEAK_PASSWORDS = new Set([
   "letmein",
   "welcome1"
 ]);
-
-const RESERVED_ADMIN_EMAIL = "admin@gmail.com";
 
 function getCryptoApi() {
   if (typeof globalThis !== "undefined" && globalThis.crypto) {
@@ -115,7 +116,6 @@ async function verifyPassword(password, userRecord) {
     );
     return timingSafeEqualHex(derived.passwordHash, userRecord.passwordHash);
   }
-  // Legacy fallback for unmigrated storage entries
   if (typeof userRecord.password === "string") {
     return timingSafeEqualHex(password, userRecord.password);
   }
@@ -124,6 +124,17 @@ async function verifyPassword(password, userRecord) {
 
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email || "").trim());
+}
+
+function isAllowedGmail(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  if (!isValidEmail(clean)) return false;
+  if (clean === RESERVED_ADMIN_EMAIL) return false;
+  return /^[^\s@]+@gmail\.com$/i.test(clean);
+}
+
+function isValidOtpCode(code) {
+  return /^\d{6}$/.test(String(code || "").trim());
 }
 
 function validateNewPassword(password) {
@@ -212,11 +223,7 @@ async function ensureStoredUsers(storage = localStorage) {
       });
       changed = true;
     } else if (user.passwordHash && user.salt) {
-      migrated.push({
-        ...user,
-        email: normalizedEmail,
-        role: "Explorer"
-      });
+      migrated.push({ ...user, email: normalizedEmail, role: "Explorer" });
     }
   }
 
@@ -225,6 +232,49 @@ async function ensureStoredUsers(storage = localStorage) {
   }
   return migrated;
 }
+
+// -------------------- Supabase Config & Auth REST Client --------------------
+
+function getSupabaseConfig(storage = localStorage) {
+  const fileCfg = (typeof window !== "undefined" && window.ANIMEDEX_CONFIG) || {};
+  let localCfg = {};
+  try {
+    localCfg = JSON.parse(storage.getItem(SUPABASE_CFG_STORAGE_KEY) || "{}") || {};
+  } catch (_) {
+    localCfg = {};
+  }
+
+  const url = String(fileCfg.SUPABASE_URL || localCfg.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  const anonKey = String(fileCfg.SUPABASE_ANON_KEY || localCfg.SUPABASE_ANON_KEY || "").trim();
+  const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url) && anonKey.length > 20;
+
+  return { url, anonKey, configured };
+}
+
+async function supabaseAuthRequest(cfg, endpointPath, body = {}, accessToken = null) {
+  if (!cfg || !cfg.configured) {
+    throw new Error("Supabase Auth is not configured yet. Add your Supabase URL & Anon Key in config.js or Setup.");
+  }
+
+  const response = await fetch(`${cfg.url}/auth/v1${endpointPath}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: cfg.anonKey,
+      Authorization: `Bearer ${accessToken || cfg.anonKey}`
+    },
+    body: JSON.stringify(body)
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const msg = payload.msg || payload.error_description || payload.message || payload.error || `HTTP ${response.status}`;
+    throw new Error(msg);
+  }
+  return payload;
+}
+
+// -------------------- Signed Sessions --------------------
 
 async function computeSessionIntegrity(session) {
   return sha256Hex(
@@ -235,9 +285,15 @@ async function computeSessionIntegrity(session) {
 async function createSignedSession(user, remember = true) {
   const now = Date.now();
   const isGuest = Boolean(user.isGuest);
-  const ttl = isGuest ? GUEST_SESSION_MS : (remember ? SESSION_REMEMBER_MS : SESSION_SHORT_MS);
+  const ttl = isGuest
+    ? GUEST_SESSION_MS
+    : (user.expiresInSec ? Number(user.expiresInSec) * 1000 : (remember ? SESSION_REMEMBER_MS : SESSION_SHORT_MS));
+
   const session = {
     token: randomHex(32),
+    provider: user.provider || (isGuest ? "guest" : "supabase"),
+    accessToken: user.accessToken || "",
+    refreshToken: user.refreshToken || "",
     name: user.name,
     email: user.email,
     role: isGuest ? "Guest" : "Explorer",
@@ -340,6 +396,59 @@ function updateRuleIndicator(id, met) {
   }
 }
 
+function startResendCooldown(btn, baseLabel = "Resend OTP") {
+  if (!btn) return;
+  let remaining = OTP_RESEND_COOLDOWN_SEC;
+  btn.disabled = true;
+  btn.textContent = `${baseLabel} (${remaining}s)`;
+  const timer = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      clearInterval(timer);
+      btn.disabled = false;
+      btn.textContent = baseLabel;
+    } else {
+      btn.textContent = `${baseLabel} (${remaining}s)`;
+    }
+  }, 1000);
+}
+
+function wireSupabaseSetupBanner(alertEl) {
+  const banner = document.getElementById("supabase-setup-banner");
+  const toggleBtn = document.getElementById("toggle-setup-btn");
+  const panel = document.getElementById("supabase-setup-panel");
+  const urlInput = document.getElementById("cfg-supabase-url");
+  const keyInput = document.getElementById("cfg-supabase-key");
+  const saveBtn = document.getElementById("save-setup-btn");
+
+  const cfg = getSupabaseConfig();
+  if (!banner) return;
+  banner.style.display = cfg.configured ? "none" : "block";
+
+  if (toggleBtn && panel) {
+    toggleBtn.addEventListener("click", () => {
+      const open = panel.style.display !== "none";
+      panel.style.display = open ? "none" : "grid";
+      if (urlInput && cfg.url) urlInput.value = cfg.url;
+      if (keyInput && cfg.anonKey) keyInput.value = cfg.anonKey;
+    });
+  }
+
+  if (saveBtn) {
+    saveBtn.addEventListener("click", () => {
+      const url = (urlInput?.value || "").trim().replace(/\/+$/, "");
+      const anonKey = (keyInput?.value || "").trim();
+      if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url) || anonKey.length < 20) {
+        showAlert(alertEl, "Please enter a valid https://<ref>.supabase.co URL and Anon Key.");
+        return;
+      }
+      localStorage.setItem(SUPABASE_CFG_STORAGE_KEY, JSON.stringify({ SUPABASE_URL: url, SUPABASE_ANON_KEY: anonKey }));
+      banner.style.display = "none";
+      showAlert(alertEl, "Supabase connected in this browser! You can now send real Gmail OTPs.", "success");
+    });
+  }
+}
+
 function syncLockoutUi(alertEl, submitBtn) {
   let timerId = null;
 
@@ -374,11 +483,12 @@ if (typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", async () => {
     wirePasswordToggles();
     const alertEl = document.getElementById("auth-alert");
+    wireSupabaseSetupBanner(alertEl);
 
     const params = new URLSearchParams(window.location.search);
     const reason = params.get("reason");
     if (reason === "auth_required") {
-      showAlert(alertEl, "Please sign in or choose Guest mode to access AnimeDex.");
+      showAlert(alertEl, "Please sign in with your Gmail account or choose Guest mode.");
     } else if (reason === "expired") {
       showAlert(alertEl, "Your session expired. Please sign in again.");
     } else if (reason === "idle") {
@@ -389,19 +499,40 @@ if (typeof document !== "undefined") {
 
     try {
       await ensureStoredUsers();
-    } catch (err) {
-      showAlert(alertEl, err.message || "Secure crypto unavailable in this browser context.");
+    } catch (_) {
+      // Ignore storage cleanup errors
     }
 
     const loginForm = document.getElementById("login-form");
     if (loginForm) {
       const emailInput = document.getElementById("login-email");
       const passwordInput = document.getElementById("login-password");
+      const passwordGroup = document.getElementById("login-password-group");
+      const otpSection = document.getElementById("login-otp-section");
+      const otpInput = document.getElementById("login-otp-code");
+      const verifyOtpBtn = document.getElementById("login-verify-otp-btn");
+      const resendOtpBtn = document.getElementById("login-resend-otp-btn");
       const rememberInput = document.getElementById("remember-me");
       const guestBtn = document.getElementById("guest-btn");
       const submitBtn = document.getElementById("login-submit-btn");
 
+      let loginMode = "password";
+      let pendingOtpType = "email";
       const triggerLockoutWatch = syncLockoutUi(alertEl, submitBtn);
+
+      document.querySelectorAll(".mode-btn").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          loginMode = tab.getAttribute("data-mode") || "password";
+          document.querySelectorAll(".mode-btn").forEach((t) => {
+            const active = t === tab;
+            t.classList.toggle("active", active);
+            t.setAttribute("aria-selected", String(active));
+          });
+          if (passwordGroup) passwordGroup.style.display = loginMode === "password" ? "block" : "none";
+          if (otpSection) otpSection.style.display = "none";
+          if (submitBtn) submitBtn.textContent = loginMode === "password" ? "SIGN IN" : "SEND GMAIL OTP";
+        });
+      });
 
       if (guestBtn) {
         guestBtn.addEventListener("click", async () => {
@@ -418,6 +549,73 @@ if (typeof document !== "undefined") {
         });
       }
 
+      const verifyLoginOtp = async () => {
+        const email = emailInput.value.trim().toLowerCase();
+        const code = (otpInput?.value || "").trim();
+        if (!isAllowedGmail(email)) {
+          showAlert(alertEl, "Please enter a valid @gmail.com address.");
+          return;
+        }
+        if (!isValidOtpCode(code)) {
+          showAlert(alertEl, "Please enter the 6-digit OTP code from your Gmail.");
+          return;
+        }
+
+        const cfg = getSupabaseConfig();
+        try {
+          const data = await supabaseAuthRequest(cfg, "/verify", {
+            email,
+            token: code,
+            type: pendingOtpType
+          });
+          clearLoginGuard();
+          await saveSession(
+            {
+              provider: "supabase",
+              accessToken: data.access_token,
+              refreshToken: data.refresh_token,
+              expiresInSec: data.expires_in,
+              name: data.user?.user_metadata?.full_name || email.split("@")[0],
+              email: data.user?.email || email,
+              role: "Explorer",
+              isGuest: false
+            },
+            Boolean(rememberInput && rememberInput.checked)
+          );
+          showAlert(alertEl, "Gmail verified! Launching AnimeDex...", "success");
+          setTimeout(() => {
+            window.location.href = "AD-Anime.html";
+          }, 250);
+        } catch (err) {
+          const guardResult = recordFailedLoginAttempt();
+          if (guardResult.lockedUntil) triggerLockoutWatch();
+          else showAlert(alertEl, err.message || "Invalid or expired OTP code.");
+        }
+      };
+
+      if (verifyOtpBtn) verifyOtpBtn.addEventListener("click", verifyLoginOtp);
+      if (resendOtpBtn) {
+        resendOtpBtn.addEventListener("click", async () => {
+          const email = emailInput.value.trim().toLowerCase();
+          if (!isAllowedGmail(email)) {
+            showAlert(alertEl, "Enter a valid @gmail.com address first.");
+            return;
+          }
+          try {
+            const cfg = getSupabaseConfig();
+            if (pendingOtpType === "signup") {
+              await supabaseAuthRequest(cfg, "/resend", { type: "signup", email });
+            } else {
+              await supabaseAuthRequest(cfg, "/otp", { email, create_user: false });
+            }
+            startResendCooldown(resendOtpBtn, "Resend Code");
+            showAlert(alertEl, `A new 6-digit OTP has been sent to ${email}.`, "success");
+          } catch (err) {
+            showAlert(alertEl, err.message || "Could not resend OTP.");
+          }
+        });
+      }
+
       loginForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (getLockoutRemainingMs() > 0) {
@@ -426,42 +624,83 @@ if (typeof document !== "undefined") {
         }
 
         const email = emailInput.value.trim().toLowerCase();
-        const password = passwordInput.value;
+        if (!isAllowedGmail(email)) {
+          showAlert(alertEl, "Only valid @gmail.com addresses are allowed.");
+          return;
+        }
 
-        if (!isValidEmail(email) || !password) {
-          showAlert(alertEl, "Please enter a valid email address and password.");
+        const cfg = getSupabaseConfig();
+        if (!cfg.configured) {
+          showAlert(alertEl, "Supabase Auth is not configured yet. Click Setup above (or use Guest mode).");
+          return;
+        }
+
+        if (loginMode === "otp") {
+          if (submitBtn) submitBtn.disabled = true;
+          try {
+            await supabaseAuthRequest(cfg, "/otp", { email, create_user: false });
+            pendingOtpType = "email";
+            if (otpSection) otpSection.style.display = "block";
+            startResendCooldown(resendOtpBtn, "Resend Code");
+            showAlert(alertEl, `6-digit OTP sent to ${email}. Check your Gmail inbox.`, "success");
+          } catch (err) {
+            showAlert(alertEl, err.message || "Could not send Gmail OTP.");
+          } finally {
+            if (submitBtn) submitBtn.disabled = false;
+          }
+          return;
+        }
+
+        const password = passwordInput.value;
+        if (!password) {
+          showAlert(alertEl, "Please enter your password.");
           return;
         }
 
         if (submitBtn) submitBtn.disabled = true;
         try {
-          const users = await ensureStoredUsers();
-          const candidate = users.find((u) => u.email.toLowerCase() === email);
-          const valid = candidate ? await verifyPassword(password, candidate) : false;
-
-          if (!valid) {
-            const guardResult = recordFailedLoginAttempt();
-            if (guardResult.lockedUntil) {
-              triggerLockoutWatch();
-            } else {
-              showAlert(
-                alertEl,
-                `Invalid email or password (${guardResult.remainingAttempts} attempt${guardResult.remainingAttempts === 1 ? "" : "s"} remaining before 60s lockout).`
-              );
-              if (submitBtn) submitBtn.disabled = false;
-            }
-            return;
-          }
+          const data = await supabaseAuthRequest(cfg, "/token?grant_type=password", {
+            email,
+            password
+          });
 
           clearLoginGuard();
-          await saveSession(candidate, Boolean(rememberInput && rememberInput.checked));
-          showAlert(alertEl, `Welcome back, ${candidate.name}! Redirecting...`, "success");
+          await saveSession(
+            {
+              provider: "supabase",
+              accessToken: data.access_token,
+              refreshToken: data.refresh_token,
+              expiresInSec: data.expires_in,
+              name: data.user?.user_metadata?.full_name || email.split("@")[0],
+              email: data.user?.email || email,
+              role: "Explorer",
+              isGuest: false
+            },
+            Boolean(rememberInput && rememberInput.checked)
+          );
+          showAlert(alertEl, `Welcome back! Redirecting...`, "success");
           setTimeout(() => {
             window.location.href = "AD-Anime.html";
           }, 250);
         } catch (err) {
-          if (submitBtn) submitBtn.disabled = false;
-          showAlert(alertEl, err.message || "Authentication error.");
+          const msg = String(err.message || "");
+          if (/email not confirmed/i.test(msg)) {
+            pendingOtpType = "signup";
+            if (otpSection) otpSection.style.display = "block";
+            showAlert(alertEl, "Your Gmail is not verified yet. Enter your 6-digit OTP or click Resend Code.");
+            if (submitBtn) submitBtn.disabled = false;
+            return;
+          }
+          const guardResult = recordFailedLoginAttempt();
+          if (guardResult.lockedUntil) {
+            triggerLockoutWatch();
+          } else {
+            showAlert(
+              alertEl,
+              `${msg || "Invalid email or password"} (${guardResult.remainingAttempts} attempt${guardResult.remainingAttempts === 1 ? "" : "s"} remaining before 60s lockout).`
+            );
+            if (submitBtn) submitBtn.disabled = false;
+          }
         }
       });
     }
@@ -474,6 +713,14 @@ if (typeof document !== "undefined") {
       const confirmInput = document.getElementById("signup-confirm");
       const strengthBar = document.getElementById("strength-bar");
       const strengthLabel = document.getElementById("strength-label");
+      const sendOtpBtn = document.getElementById("signup-send-otp-btn");
+      const otpSection = document.getElementById("signup-otp-section");
+      const otpTargetEmail = document.getElementById("otp-target-email");
+      const otpCodeInput = document.getElementById("signup-otp-code");
+      const verifyOtpBtn = document.getElementById("signup-verify-otp-btn");
+      const resendOtpBtn = document.getElementById("signup-resend-otp-btn");
+
+      let pendingSignup = null;
 
       if (passwordInput && strengthBar && strengthLabel) {
         passwordInput.addEventListener("input", () => {
@@ -498,12 +745,8 @@ if (typeof document !== "undefined") {
           showAlert(alertEl, "Display name must be between 2 and 50 characters.");
           return;
         }
-        if (!isValidEmail(email)) {
-          showAlert(alertEl, "Please enter a valid email address.");
-          return;
-        }
-        if (email === RESERVED_ADMIN_EMAIL) {
-          showAlert(alertEl, "That reserved admin email cannot be registered.");
+        if (!isAllowedGmail(email)) {
+          showAlert(alertEl, "Signup requires a valid @gmail.com address.");
           return;
         }
         const pwCheck = validateNewPassword(password);
@@ -516,35 +759,129 @@ if (typeof document !== "undefined") {
           return;
         }
 
+        const cfg = getSupabaseConfig();
+        if (!cfg.configured) {
+          showAlert(alertEl, "Supabase Auth is not configured yet. Click Setup above to connect your project.");
+          return;
+        }
+
+        if (sendOtpBtn) sendOtpBtn.disabled = true;
         try {
-          const users = await ensureStoredUsers();
-          if (users.some((u) => u.email.toLowerCase() === email)) {
-            showAlert(alertEl, "An account with that email already exists. Please sign in.");
+          const data = await supabaseAuthRequest(cfg, "/signup", {
+            email,
+            password,
+            data: { full_name: name }
+          });
+
+          pendingSignup = { name, email };
+
+          if (data.access_token && data.user) {
+            // Email confirmations disabled in Supabase settings
+            await saveSession(
+              {
+                provider: "supabase",
+                accessToken: data.access_token,
+                refreshToken: data.refresh_token,
+                expiresInSec: data.expires_in,
+                name,
+                email,
+                role: "Explorer",
+                isGuest: false
+              },
+              true
+            );
+            showAlert(alertEl, "Account created! Launching AnimeDex...", "success");
+            setTimeout(() => {
+              window.location.href = "AD-Anime.html";
+            }, 300);
             return;
           }
 
-          const hashed = await hashPassword(password);
-          const newUser = {
-            name,
-            email,
-            role: "Explorer",
-            salt: hashed.salt,
-            iterations: hashed.iterations,
-            passwordHash: hashed.passwordHash,
-            createdAt: Date.now()
-          };
-          users.push(newUser);
-          localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
-          await saveSession(newUser, true);
-
-          showAlert(alertEl, "Account created securely! Launching AnimeDex...", "success");
-          setTimeout(() => {
-            window.location.href = "AD-Anime.html";
-          }, 300);
+          if (otpTargetEmail) otpTargetEmail.textContent = email;
+          if (otpSection) otpSection.style.display = "block";
+          startResendCooldown(resendOtpBtn, "Resend OTP");
+          showAlert(alertEl, `6-digit verification OTP sent to ${email}. Enter it below to finish signup.`, "success");
         } catch (err) {
-          showAlert(alertEl, err.message || "Could not create account.");
+          const msg = String(err.message || "Could not send Gmail OTP.");
+          if (/already registered/i.test(msg)) {
+            pendingSignup = { name, email };
+            if (otpTargetEmail) otpTargetEmail.textContent = email;
+            if (otpSection) otpSection.style.display = "block";
+            showAlert(alertEl, "This Gmail is already registered. Sign in, or click Resend OTP if unconfirmed.");
+          } else {
+            showAlert(alertEl, msg);
+          }
+        } finally {
+          if (sendOtpBtn) sendOtpBtn.disabled = false;
         }
       });
+
+      if (resendOtpBtn) {
+        resendOtpBtn.addEventListener("click", async () => {
+          const email = (pendingSignup?.email || emailInput.value || "").trim().toLowerCase();
+          if (!isAllowedGmail(email)) {
+            showAlert(alertEl, "Enter a valid @gmail.com address first.");
+            return;
+          }
+          try {
+            const cfg = getSupabaseConfig();
+            await supabaseAuthRequest(cfg, "/resend", { type: "signup", email });
+            startResendCooldown(resendOtpBtn, "Resend OTP");
+            showAlert(alertEl, `New 6-digit OTP sent to ${email}.`, "success");
+          } catch (err) {
+            showAlert(alertEl, err.message || "Failed to resend OTP.");
+          }
+        });
+      }
+
+      if (verifyOtpBtn) {
+        verifyOtpBtn.addEventListener("click", async () => {
+          const email = (pendingSignup?.email || emailInput.value || "").trim().toLowerCase();
+          const name = (pendingSignup?.name || nameInput.value || email.split("@")[0]).trim();
+          const code = (otpCodeInput?.value || "").trim();
+
+          if (!isAllowedGmail(email)) {
+            showAlert(alertEl, "Valid @gmail.com address is required.");
+            return;
+          }
+          if (!isValidOtpCode(code)) {
+            showAlert(alertEl, "Please enter the 6-digit OTP code from your Gmail.");
+            return;
+          }
+
+          const cfg = getSupabaseConfig();
+          verifyOtpBtn.disabled = true;
+          try {
+            const data = await supabaseAuthRequest(cfg, "/verify", {
+              email,
+              token: code,
+              type: "signup"
+            });
+
+            await saveSession(
+              {
+                provider: "supabase",
+                accessToken: data.access_token,
+                refreshToken: data.refresh_token,
+                expiresInSec: data.expires_in,
+                name: data.user?.user_metadata?.full_name || name,
+                email: data.user?.email || email,
+                role: "Explorer",
+                isGuest: false
+              },
+              true
+            );
+
+            showAlert(alertEl, "Gmail verified! Launching AnimeDex...", "success");
+            setTimeout(() => {
+              window.location.href = "AD-Anime.html";
+            }, 300);
+          } catch (err) {
+            showAlert(alertEl, err.message || "Invalid or expired OTP code.");
+            verifyOtpBtn.disabled = false;
+          }
+        });
+      }
     }
   });
 }
@@ -558,6 +895,8 @@ if (typeof module !== "undefined" && module.exports) {
     hashPassword,
     verifyPassword,
     isValidEmail,
+    isAllowedGmail,
+    isValidOtpCode,
     validateNewPassword,
     evaluatePasswordStrength,
     computeSessionIntegrity,
@@ -565,6 +904,7 @@ if (typeof module !== "undefined" && module.exports) {
     getLockoutRemainingMs,
     recordFailedLoginAttempt,
     clearLoginGuard,
-    ensureStoredUsers
+    ensureStoredUsers,
+    getSupabaseConfig
   };
 }

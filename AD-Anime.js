@@ -1527,7 +1527,26 @@ function initUserMenu(session) {
   if (authLabel) authLabel.textContent = session.isGuest ? "Sign In" : "Logout";
 
   if (logoutBtn) {
-    logoutBtn.addEventListener("click", () => {
+    logoutBtn.addEventListener("click", async () => {
+      if (session.provider === "supabase" && session.accessToken) {
+        try {
+          const fileCfg = window.ANIMEDEX_CONFIG || {};
+          const localCfg = JSON.parse(localStorage.getItem("animedex_supabase_cfg") || "{}") || {};
+          const url = String(fileCfg.SUPABASE_URL || localCfg.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+          const key = String(fileCfg.SUPABASE_ANON_KEY || localCfg.SUPABASE_ANON_KEY || "").trim();
+          if (url && key) {
+            await fetch(`${url}/auth/v1/logout`, {
+              method: "POST",
+              headers: {
+                apikey: key,
+                Authorization: `Bearer ${session.accessToken}`
+              }
+            });
+          }
+        } catch (_) {
+          // Ignore network failures on logout
+        }
+      }
       clearStoredSession();
       window.location.href = "Login.html";
     });
