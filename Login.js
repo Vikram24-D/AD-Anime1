@@ -21,8 +21,7 @@ const COMMON_WEAK_PASSWORDS = new Set([
   "welcome1"
 ]);
 
-const DEFAULT_DEMO_EMAIL = "admin@gmail.com";
-const DEFAULT_DEMO_SECRET = "123456";
+const RESERVED_ADMIN_EMAIL = "admin@gmail.com";
 
 function getCryptoApi() {
   if (typeof globalThis !== "undefined" && globalThis.crypto) {
@@ -178,10 +177,10 @@ function evaluatePasswordStrength(password) {
   return { width: "100%", color: "#10b981", text: "Strong password", rules };
 }
 
-async function ensureStoredUsers() {
+async function ensureStoredUsers(storage = localStorage) {
   let parsed = [];
   try {
-    const raw = JSON.parse(localStorage.getItem(USERS_STORAGE_KEY) || "[]");
+    const raw = JSON.parse(storage.getItem(USERS_STORAGE_KEY) || "[]");
     if (Array.isArray(raw)) parsed = raw;
   } catch (_) {
     parsed = [];
@@ -191,13 +190,21 @@ async function ensureStoredUsers() {
   const migrated = [];
 
   for (const user of parsed) {
-    if (!user || !user.email) continue;
+    if (!user || !user.email) {
+      changed = true;
+      continue;
+    }
+    const normalizedEmail = String(user.email).trim().toLowerCase();
+    if (normalizedEmail === RESERVED_ADMIN_EMAIL || user.role === "Administrator") {
+      changed = true;
+      continue;
+    }
     if (user.password && !user.passwordHash) {
       const hashed = await hashPassword(user.password);
       migrated.push({
         name: user.name || "Explorer",
-        email: user.email.toLowerCase(),
-        role: user.role || "Explorer",
+        email: normalizedEmail,
+        role: "Explorer",
         salt: hashed.salt,
         iterations: hashed.iterations,
         passwordHash: hashed.passwordHash,
@@ -205,26 +212,16 @@ async function ensureStoredUsers() {
       });
       changed = true;
     } else if (user.passwordHash && user.salt) {
-      migrated.push(user);
+      migrated.push({
+        ...user,
+        email: normalizedEmail,
+        role: "Explorer"
+      });
     }
   }
 
-  if (migrated.length === 0) {
-    const demoHashed = await hashPassword(DEFAULT_DEMO_SECRET);
-    migrated.push({
-      name: "Admin",
-      email: DEFAULT_DEMO_EMAIL,
-      role: "Administrator",
-      salt: demoHashed.salt,
-      iterations: demoHashed.iterations,
-      passwordHash: demoHashed.passwordHash,
-      createdAt: Date.now()
-    });
-    changed = true;
-  }
-
   if (changed) {
-    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(migrated));
+    storage.setItem(USERS_STORAGE_KEY, JSON.stringify(migrated));
   }
   return migrated;
 }
@@ -243,7 +240,7 @@ async function createSignedSession(user, remember = true) {
     token: randomHex(32),
     name: user.name,
     email: user.email,
-    role: user.role || "Explorer",
+    role: isGuest ? "Guest" : "Explorer",
     isGuest,
     issuedAt: now,
     expiresAt: now + ttl
@@ -401,19 +398,10 @@ if (typeof document !== "undefined") {
       const emailInput = document.getElementById("login-email");
       const passwordInput = document.getElementById("login-password");
       const rememberInput = document.getElementById("remember-me");
-      const autofillBtn = document.getElementById("autofill-btn");
       const guestBtn = document.getElementById("guest-btn");
       const submitBtn = document.getElementById("login-submit-btn");
 
       const triggerLockoutWatch = syncLockoutUi(alertEl, submitBtn);
-
-      if (autofillBtn) {
-        autofillBtn.addEventListener("click", () => {
-          emailInput.value = DEFAULT_DEMO_EMAIL;
-          passwordInput.value = DEFAULT_DEMO_SECRET;
-          showAlert(alertEl, "Demo credentials filled. Click Sign In to continue.", "success");
-        });
-      }
 
       if (guestBtn) {
         guestBtn.addEventListener("click", async () => {
@@ -514,6 +502,10 @@ if (typeof document !== "undefined") {
           showAlert(alertEl, "Please enter a valid email address.");
           return;
         }
+        if (email === RESERVED_ADMIN_EMAIL) {
+          showAlert(alertEl, "That reserved admin email cannot be registered.");
+          return;
+        }
         const pwCheck = validateNewPassword(password);
         if (!pwCheck.valid) {
           showAlert(alertEl, pwCheck.reason);
@@ -572,6 +564,7 @@ if (typeof module !== "undefined" && module.exports) {
     createSignedSession,
     getLockoutRemainingMs,
     recordFailedLoginAttempt,
-    clearLoginGuard
+    clearLoginGuard,
+    ensureStoredUsers
   };
 }

@@ -9,7 +9,7 @@ An upgraded, cyberpunk-themed web application for searching anime and manga char
 - **Strength, Abilities & Combat Profile:** Extracts ranks, grades, bounties, and signature abilities/techniques from bios, paired with a 5-stat combat profile (`Strength`, `Speed & Agility`, `Intelligence & Tactics`, `Durability`, `Energy / Abilities`) that you can customize and save locally.
 - **Anime & Manga Cross-Navigation:** Search across **Characters**, **Anime Shows**, and **Manga & Novels** with live autocomplete suggestions. Click any anime/manga appearance inside a character dossier (or any character inside a series modal) to jump straight to its details.
 - **Spoiler Protection & Clean Formatting:** Converts AniList markdown links into clickable references, hides `~!spoilers!~` behind click-to-reveal shields, and filters out empty metadata labels.
-- **Flexible Auth + Guest Mode:** Sign in with demo credentials (`admin@gmail.com` / `123456`), create a new local account, or jump right in via **Continue as Guest**.
+- **Secure User Auth + 5-Credit Guest Mode:** Create a local account (salted PBKDF2-SHA256 password hashing, brute-force lockout, signed timed sessions, and CSP headers) for unlimited searches, or explore via **Continue as Guest** with 5 search credits.
 
 ## Running Locally
 

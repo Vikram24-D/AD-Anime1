@@ -433,6 +433,9 @@ async function verifySessionRecord(parsed, now = Date.now()) {
       return { valid: false, reason: "invalid_session" };
     }
   }
+  if (String(parsed.email).toLowerCase() === "admin@gmail.com" || parsed.role === "Administrator") {
+    return { valid: false, reason: "auth_required" };
+  }
   return { valid: true, session: parsed };
 }
 
@@ -650,6 +653,7 @@ async function fetchJikanCharacterExtras(name) {
 function showToast(message) {
   const container = document.getElementById("toast-container");
   if (!container) return;
+  container.innerHTML = "";
   const toast = document.createElement("div");
   toast.className = "toast";
   toast.textContent = message;
