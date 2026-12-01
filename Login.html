@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <title>AnimeDex — Sign In</title>
   <link rel="stylesheet" href="Login.css" />
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -15,6 +17,7 @@
         <div class="brand-logo"><i class="fa-solid fa-fire-flame-curved"></i></div>
         <h1>AnimeDex</h1>
         <p>Enter the realm of anime &amp; manga characters</p>
+        <span class="security-pill"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Salted PBKDF2 Auth &amp; Lockout Guard</span>
       </div>
 
       <div class="demo-box">
@@ -29,7 +32,7 @@
           <label for="login-email">Email Address</label>
           <div class="input-wrap">
             <i class="fa-solid fa-envelope input-icon"></i>
-            <input type="email" id="login-email" placeholder="you@example.com" autocomplete="email" required />
+            <input type="email" id="login-email" placeholder="you@example.com" autocomplete="email" maxlength="120" required />
           </div>
         </div>
 
@@ -37,7 +40,7 @@
           <label for="login-password">Password</label>
           <div class="input-wrap">
             <i class="fa-solid fa-lock input-icon"></i>
-            <input type="password" id="login-password" placeholder="Enter your password" autocomplete="current-password" required />
+            <input type="password" id="login-password" placeholder="Enter your password" autocomplete="current-password" maxlength="128" required />
             <button type="button" class="toggle-password" data-target="login-password" aria-label="Show password">
               <i class="fa-solid fa-eye"></i>
             </button>
@@ -47,15 +50,15 @@
         <div class="form-options">
           <label class="checkbox-label">
             <input type="checkbox" id="remember-me" checked />
-            <span>Remember Me</span>
+            <span>Remember Me (24h)</span>
           </label>
-          <a href="AD-Anime.html" class="text-link">Skip to Explorer</a>
+          <span class="text-link" style="font-size:0.78rem;color:#94a3b8;"><i class="fa-solid fa-lock"></i> Session Protected</span>
         </div>
 
-        <button type="submit" class="btn-primary">SIGN IN</button>
+        <button type="submit" id="login-submit-btn" class="btn-primary">SIGN IN</button>
         <button type="button" id="guest-btn" class="btn-secondary">
           <i class="fa-solid fa-user-astronaut"></i>
-          <span>Continue as Guest</span>
+          <span>Continue as Guest (1h Session)</span>
         </button>
       </form>
 

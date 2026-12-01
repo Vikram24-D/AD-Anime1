@@ -384,30 +384,71 @@ function filterAndSortItems(items, { tab, filter, sort }) {
 
 // -------------------- Storage Helpers --------------------
 
-function loadSession() {
-  const raw = localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.name) return parsed;
-    } catch (_) {
-      // Fallback to guest
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+async function verifySessionRecord(parsed, now = Date.now()) {
+  if (!parsed || !parsed.token || !parsed.email || !parsed.issuedAt || !parsed.expiresAt || !parsed.integrity) {
+    return { valid: false, reason: "auth_required" };
+  }
+  if (Number(parsed.expiresAt) <= now) {
+    return { valid: false, reason: "expired" };
+  }
+  const cryptoApi = typeof globalThis !== "undefined" ? globalThis.crypto : null;
+  if (cryptoApi && cryptoApi.subtle) {
+    const raw = `${parsed.token}|${parsed.email}|${parsed.role}|${parsed.isGuest}|${parsed.issuedAt}|${parsed.expiresAt}`;
+    const digest = await cryptoApi.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+    const expectedHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    if (expectedHex !== parsed.integrity) {
+      return { valid: false, reason: "invalid_session" };
     }
   }
-  return { name: "Guest Explorer", email: "guest@animedex.local", role: "Guest", isGuest: true };
+  return { valid: true, session: parsed };
 }
 
-function loadFavorites() {
+function clearStoredSession() {
+  localStorage.removeItem(SESSION_KEY);
+  sessionStorage.removeItem(SESSION_KEY);
+}
+
+async function requireValidSession() {
+  const raw = localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
+  if (!raw) {
+    window.location.replace("Login.html?reason=auth_required");
+    return null;
+  }
   try {
-    const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) || "[]");
+    const parsed = JSON.parse(raw);
+    const check = await verifySessionRecord(parsed);
+    if (!check.valid) {
+      clearStoredSession();
+      window.location.replace(`Login.html?reason=${encodeURIComponent(check.reason)}`);
+      return null;
+    }
+    return check.session;
+  } catch (_) {
+    clearStoredSession();
+    window.location.replace("Login.html?reason=invalid_session");
+    return null;
+  }
+}
+
+function getScopedFavoritesKey(session) {
+  const email = (session?.email || "guest").toLowerCase().replace(/[^a-z0-9@._-]/g, "");
+  return `${FAVORITES_KEY}_${email}`;
+}
+
+function loadFavorites(session) {
+  try {
+    const key = getScopedFavoritesKey(session);
+    const parsed = JSON.parse(localStorage.getItem(key) || "[]");
     return Array.isArray(parsed) ? parsed : [];
   } catch (_) {
     return [];
   }
 }
 
-function saveFavorites(list) {
-  localStorage.setItem(FAVORITES_KEY, JSON.stringify(list));
+function saveFavorites(list, session) {
+  localStorage.setItem(getScopedFavoritesKey(session), JSON.stringify(list));
 }
 
 function loadCustomStats() {
@@ -625,7 +666,7 @@ function toggleFavoriteItem(kind, itemData) {
     state.favorites.unshift({ ...itemData, _kind: kind });
     showToast(`Saved ${kind === "character" ? itemData.name?.full : getMediaTitle(itemData)} to Favorites`);
   }
-  saveFavorites(state.favorites);
+  saveFavorites(state.favorites, state.session);
   updateFavoritesCount();
   if (state.activeTab === "favorites") {
     renderResults();
@@ -1433,8 +1474,7 @@ async function fetchAutocompleteSuggestions(query) {
 
 // -------------------- Initialization --------------------
 
-function initUserMenu() {
-  const session = loadSession();
+function initUserMenu(session) {
   const avatarEl = document.getElementById("user-avatar");
   const nameEl = document.getElementById("user-name");
   const roleEl = document.getElementById("user-role");
@@ -1448,16 +1488,35 @@ function initUserMenu() {
 
   if (logoutBtn) {
     logoutBtn.addEventListener("click", () => {
-      localStorage.removeItem(SESSION_KEY);
-      sessionStorage.removeItem(SESSION_KEY);
+      clearStoredSession();
       window.location.href = "Login.html";
     });
   }
 }
 
-function initDashboard() {
-  initUserMenu();
-  state.favorites = loadFavorites();
+function startIdleTimeoutWatcher() {
+  let idleTimer = null;
+  const reset = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      clearStoredSession();
+      window.location.replace("Login.html?reason=idle");
+    }, IDLE_TIMEOUT_MS);
+  };
+  ["click", "keydown", "mousemove", "scroll"].forEach((evt) => {
+    window.addEventListener(evt, reset, { passive: true });
+  });
+  reset();
+}
+
+async function initDashboard() {
+  const session = await requireValidSession();
+  if (!session) return;
+  state.session = session;
+
+  initUserMenu(session);
+  startIdleTimeoutWatcher();
+  state.favorites = loadFavorites(session);
   updateFavoritesCount();
 
   const searchForm = document.getElementById("search-form");
@@ -1661,6 +1720,7 @@ if (typeof module !== "undefined" && module.exports) {
     extractAbilitiesList,
     deriveCombatProfile,
     filterAndSortItems,
-    getMediaTitle
+    getMediaTitle,
+    verifySessionRecord
   };
 }
