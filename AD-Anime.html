@@ -75,7 +75,8 @@
       </div>
 
       <!-- Search Controls Bar -->
-      <div class="search-panel">
+      <div class="search-panel" id="search-panel">
+        <div id="guest-credits-bar" class="guest-credits-bar" style="display:none;"></div>
         <form id="search-form" class="search-form" autocomplete="off">
           <div class="search-type-select">
             <select id="search-type" aria-label="Search Type">
@@ -98,7 +99,7 @@
             </button>
             <div id="search-suggestions" class="search-suggestions" role="listbox" style="display:none;"></div>
           </div>
-          <button type="submit" class="btn-search">
+          <button type="submit" id="search-submit-btn" class="btn-search">
             <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
             <span>Search</span>
           </button>

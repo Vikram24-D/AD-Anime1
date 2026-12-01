@@ -1341,3 +1341,78 @@ body {
     padding: 18px;
   }
 }
+
+/* Guest Search Credits & Locked Search State */
+.guest-credits-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.1);
+  font-size: 0.85rem;
+  color: #e0f2fe;
+}
+
+.guest-credits-bar.locked {
+  border-color: rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fecdd3;
+}
+
+.guest-credits-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.credit-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.credit-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--cyan);
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+}
+
+.credit-dot.spent {
+  background: rgba(148, 163, 184, 0.25);
+  box-shadow: none;
+}
+
+.btn-unlock-search {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  background: rgba(2, 132, 199, 0.3);
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-unlock-search:hover {
+  background: rgba(2, 132, 199, 0.55);
+}
+
+.search-panel.search-locked .search-form,
+.search-panel.search-locked .quick-tags {
+  opacity: 0.45;
+}
+
+.search-panel.search-locked input,
+.search-panel.search-locked select,
+.search-panel.search-locked button:not(.btn-unlock-search) {
+  cursor: not-allowed;
+}

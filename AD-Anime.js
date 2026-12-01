@@ -385,6 +385,37 @@ function filterAndSortItems(items, { tab, filter, sort }) {
 // -------------------- Storage Helpers --------------------
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const GUEST_MAX_SEARCH_CREDITS = 5;
+const GUEST_CREDITS_KEY = "animedex_guest_search_credits";
+
+function getGuestSearchCredits(storage = localStorage) {
+  const raw = storage.getItem(GUEST_CREDITS_KEY);
+  if (raw === null || raw === undefined || raw === "") {
+    storage.setItem(GUEST_CREDITS_KEY, String(GUEST_MAX_SEARCH_CREDITS));
+    return GUEST_MAX_SEARCH_CREDITS;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    storage.setItem(GUEST_CREDITS_KEY, String(GUEST_MAX_SEARCH_CREDITS));
+    return GUEST_MAX_SEARCH_CREDITS;
+  }
+  return Math.max(0, Math.min(GUEST_MAX_SEARCH_CREDITS, Math.floor(num)));
+}
+
+function consumeGuestSearchCredit(storage = localStorage) {
+  const current = getGuestSearchCredits(storage);
+  if (current <= 0) {
+    return { allowed: false, remaining: 0 };
+  }
+  const next = current - 1;
+  storage.setItem(GUEST_CREDITS_KEY, String(next));
+  return { allowed: true, remaining: next };
+}
+
+function isSearchLockedForSession(session, storage = localStorage) {
+  if (!session || !session.isGuest) return false;
+  return getGuestSearchCredits(storage) <= 0;
+}
 
 async function verifySessionRecord(parsed, now = Date.now()) {
   if (!parsed || !parsed.token || !parsed.email || !parsed.issuedAt || !parsed.expiresAt || !parsed.integrity) {
@@ -1415,6 +1446,11 @@ async function loadViewData(append = false) {
 async function fetchAutocompleteSuggestions(query) {
   const box = document.getElementById("search-suggestions");
   if (!box) return;
+  if (isSearchLockedForSession(state.session)) {
+    box.style.display = "none";
+    box.innerHTML = "";
+    return;
+  }
   if (!query || query.trim().length < 2) {
     box.style.display = "none";
     box.innerHTML = "";
@@ -1509,6 +1545,96 @@ function startIdleTimeoutWatcher() {
   reset();
 }
 
+function applySearchCreditGate() {
+  const bar = document.getElementById("guest-credits-bar");
+  const panel = document.getElementById("search-panel");
+  const searchInput = document.getElementById("search-input");
+  const searchTypeSelect = document.getElementById("search-type");
+  const searchBtn = document.getElementById("search-submit-btn");
+  const clearBtn = document.getElementById("clear-search-btn");
+  const suggestionsBox = document.getElementById("search-suggestions");
+  const tagButtons = document.querySelectorAll(".tag-btn");
+
+  const isGuest = Boolean(state.session && state.session.isGuest);
+  if (!isGuest) {
+    if (bar) bar.style.display = "none";
+    if (panel) panel.classList.remove("search-locked");
+    [searchInput, searchTypeSelect, searchBtn, clearBtn, ...tagButtons].forEach((el) => {
+      if (el) el.disabled = false;
+    });
+    return;
+  }
+
+  const remaining = getGuestSearchCredits();
+  const locked = remaining <= 0;
+
+  if (panel) panel.classList.toggle("search-locked", locked);
+  [searchInput, searchTypeSelect, searchBtn, clearBtn, ...tagButtons].forEach((el) => {
+    if (el) el.disabled = locked;
+  });
+
+  if (locked) {
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.placeholder = "Search mode locked — 0 guest credits remaining. Sign in to continue searching.";
+    }
+    if (clearBtn) clearBtn.style.display = "none";
+    if (suggestionsBox) {
+      suggestionsBox.style.display = "none";
+      suggestionsBox.innerHTML = "";
+    }
+  } else if (searchInput) {
+    searchInput.placeholder = `Search character, anime, or manga (${remaining} guest credit${remaining === 1 ? "" : "s"} left)...`;
+  }
+
+  if (bar) {
+    const dots = Array.from({ length: GUEST_MAX_SEARCH_CREDITS }, (_, idx) => (
+      `<span class="credit-dot ${idx < remaining ? "" : "spent"}" aria-hidden="true"></span>`
+    )).join("");
+
+    bar.className = locked ? "guest-credits-bar locked" : "guest-credits-bar";
+    bar.style.display = "flex";
+    bar.innerHTML = `
+      <div class="guest-credits-info">
+        <i class="fa-solid ${locked ? "fa-lock" : "fa-ticket"}" aria-hidden="true"></i>
+        <span>${
+          locked
+            ? "<strong>Search Mode Off:</strong> All 5 guest search credits used (0 / 5 left). Sign in for unlimited searches."
+            : `<strong>Guest Search Credits:</strong> ${remaining} / ${GUEST_MAX_SEARCH_CREDITS} remaining`
+        }</span>
+        <span class="credit-dots" aria-label="${remaining} of ${GUEST_MAX_SEARCH_CREDITS} credits left">${dots}</span>
+      </div>
+      <button type="button" id="guest-unlock-btn" class="btn-unlock-search">
+        <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Sign In for Unlimited
+      </button>
+    `;
+
+    const unlockBtn = document.getElementById("guest-unlock-btn");
+    if (unlockBtn) {
+      unlockBtn.addEventListener("click", () => {
+        clearStoredSession();
+        window.location.href = "Login.html";
+      });
+    }
+  }
+}
+
+function authorizeSearchAttempt() {
+  if (!state.session || !state.session.isGuest) return true;
+  const result = consumeGuestSearchCredit();
+  applySearchCreditGate();
+  if (!result.allowed) {
+    showToast("Search mode is turned off in Guest mode (0 credits left). Please sign in!");
+    return false;
+  }
+  if (result.remaining === 0) {
+    showToast("Last guest search credit used — search mode is now off. Sign in for unlimited searches.");
+  } else {
+    showToast(`Guest search credit used (${result.remaining} left).`);
+  }
+  return true;
+}
+
 async function initDashboard() {
   const session = await requireValidSession();
   if (!session) return;
@@ -1518,6 +1644,7 @@ async function initDashboard() {
   startIdleTimeoutWatcher();
   state.favorites = loadFavorites(session);
   updateFavoritesCount();
+  applySearchCreditGate();
 
   const searchForm = document.getElementById("search-form");
   const searchInput = document.getElementById("search-input");
@@ -1527,6 +1654,7 @@ async function initDashboard() {
 
   if (searchTypeSelect) {
     searchTypeSelect.addEventListener("change", () => {
+      if (isSearchLockedForSession(state.session)) return;
       state.searchType = searchTypeSelect.value;
       if (state.query) loadViewData(false);
     });
@@ -1534,6 +1662,7 @@ async function initDashboard() {
 
   if (searchInput) {
     searchInput.addEventListener("input", () => {
+      if (isSearchLockedForSession(state.session)) return;
       const val = searchInput.value;
       if (clearBtn) clearBtn.style.display = val ? "grid" : "none";
       clearTimeout(state.debounceTimer);
@@ -1543,6 +1672,7 @@ async function initDashboard() {
 
   if (clearBtn && searchInput) {
     clearBtn.addEventListener("click", () => {
+      if (isSearchLockedForSession(state.session)) return;
       searchInput.value = "";
       state.query = "";
       clearBtn.style.display = "none";
@@ -1556,6 +1686,7 @@ async function initDashboard() {
       const btn = e.target.closest(".suggestion-item");
       if (!btn) return;
       suggestionsBox.style.display = "none";
+      if (!authorizeSearchAttempt()) return;
       const kind = btn.getAttribute("data-kind");
       const id = Number(btn.getAttribute("data-id"));
       if (kind === "character") await openCharacterDetail(id);
@@ -1573,7 +1704,9 @@ async function initDashboard() {
     searchForm.addEventListener("submit", (e) => {
       e.preventDefault();
       if (suggestionsBox) suggestionsBox.style.display = "none";
-      state.query = searchInput.value.trim();
+      const nextQuery = searchInput.value.trim();
+      if (nextQuery && !authorizeSearchAttempt()) return;
+      state.query = nextQuery;
       state.activeTab = state.searchType === "characters" ? "characters" : (state.searchType === "manga" ? "manga" : "trending");
       document.querySelectorAll(".tab-btn").forEach((t) => {
         t.classList.toggle("active", t.getAttribute("data-tab") === state.activeTab);
@@ -1585,6 +1718,7 @@ async function initDashboard() {
   // Quick search tags
   document.querySelectorAll(".tag-btn").forEach((tag) => {
     tag.addEventListener("click", () => {
+      if (!authorizeSearchAttempt()) return;
       const q = tag.getAttribute("data-query") || "";
       if (searchInput) searchInput.value = q;
       if (clearBtn) clearBtn.style.display = "grid";
@@ -1721,6 +1855,10 @@ if (typeof module !== "undefined" && module.exports) {
     deriveCombatProfile,
     filterAndSortItems,
     getMediaTitle,
-    verifySessionRecord
+    verifySessionRecord,
+    GUEST_MAX_SEARCH_CREDITS,
+    getGuestSearchCredits,
+    consumeGuestSearchCredit,
+    isSearchLockedForSession
   };
 }
