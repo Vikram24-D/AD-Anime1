@@ -1,137 +1,74 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AnimeDex — Create Account</title>
-  <link rel="stylesheet" href="Login.css">
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="Login.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
 </head>
 <body>
-
-  <div class="overlay">
-    <div class="card-box" style="width: 500px;">
-      
-      <div class="brand-badge">
-        <i class="fa-solid fa-sparkles" style="color:#c084fc; text-shadow:0 0 15px #c084fc;"></i>
+  <main class="auth-wrapper">
+    <section class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo"><i class="fa-solid fa-fire-flame-curved"></i></div>
         <h1>Create Account</h1>
+        <p>Save your favorite anime &amp; manga characters</p>
       </div>
-      
-      <p class="subtitle">Join thousands of anime enthusiasts on AnimeDex</p>
 
-      <form id="signupForm">
+      <div id="auth-alert" class="auth-alert" role="alert"></div>
 
-        <div class="inputBox">
-          <i class="fa-solid fa-user icon-prefix"></i>
-          <input type="text" id="fullname" placeholder="Full Name" required autocomplete="name">
+      <form id="signup-form" novalidate>
+        <div class="form-group">
+          <label for="signup-name">Display Name</label>
+          <div class="input-wrap">
+            <i class="fa-solid fa-user input-icon"></i>
+            <input type="text" id="signup-name" placeholder="e.g. GojoSatoru" autocomplete="name" required />
+          </div>
         </div>
 
-        <div class="inputBox">
-          <i class="fa-solid fa-envelope icon-prefix"></i>
-          <input type="email" id="email" placeholder="Email Address" required autocomplete="email">
+        <div class="form-group">
+          <label for="signup-email">Email Address</label>
+          <div class="input-wrap">
+            <i class="fa-solid fa-envelope input-icon"></i>
+            <input type="email" id="signup-email" placeholder="you@example.com" autocomplete="email" required />
+          </div>
         </div>
 
-        <div class="inputBox">
-          <i class="fa-solid fa-at icon-prefix"></i>
-          <input type="text" id="username" placeholder="Otaku Username" required autocomplete="username">
+        <div class="form-group">
+          <label for="signup-password">Password</label>
+          <div class="input-wrap">
+            <i class="fa-solid fa-lock input-icon"></i>
+            <input type="password" id="signup-password" placeholder="Create a password" autocomplete="new-password" required />
+            <button type="button" class="toggle-password" data-target="signup-password" aria-label="Show password">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
+          <div class="strength-meter"><div id="strength-bar" class="strength-bar"></div></div>
+          <span id="strength-label" class="strength-label">Minimum 6 characters</span>
         </div>
 
-        <div class="inputBox">
-          <i class="fa-solid fa-lock icon-prefix"></i>
-          <input type="password" id="password" placeholder="Password (min 6 characters)" minlength="6" required autocomplete="new-password">
-          <i class="fa-solid fa-eye eye" id="eye-pass" title="Toggle password visibility"></i>
+        <div class="form-group">
+          <label for="signup-confirm">Confirm Password</label>
+          <div class="input-wrap">
+            <i class="fa-solid fa-shield-halved input-icon"></i>
+            <input type="password" id="signup-confirm" placeholder="Repeat password" autocomplete="new-password" required />
+            <button type="button" class="toggle-password" data-target="signup-confirm" aria-label="Show password">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
         </div>
 
-        <div class="inputBox">
-          <i class="fa-solid fa-shield-halved icon-prefix"></i>
-          <input type="password" id="confirm" placeholder="Confirm Password" minlength="6" required autocomplete="new-password">
-          <i class="fa-solid fa-eye eye" id="eye-confirm" title="Toggle password visibility"></i>
-        </div>
-
-        <p id="message"></p>
-
-        <button type="submit" class="btn-login" style="margin-top: 8px;">JOIN ANIMEDEX</button>
-
-        <p class="signup-prompt" style="margin-top: 24px;">
-          Already have an account?
-          <a href="login.html">Sign In</a>
-        </p>
-
+        <button type="submit" class="btn-primary">CREATE ACCOUNT</button>
       </form>
 
-    </div>
-  </div>
+      <p class="auth-footer">
+        Already have an account? <a href="Login.html" class="text-link">Sign In</a>
+      </p>
+    </section>
+  </main>
 
-  <script>
-    // Password visibility toggles
-    function setupEye(eyeId, inputId) {
-      const eye = document.getElementById(eyeId);
-      const input = document.getElementById(inputId);
-      if (eye && input) {
-        eye.addEventListener("click", function() {
-          const isHidden = input.type === "password";
-          input.type = isHidden ? "text" : "password";
-          this.classList.toggle("fa-eye", !isHidden);
-          this.classList.toggle("fa-eye-slash", isHidden);
-        });
-      }
-    }
-    setupEye("eye-pass", "password");
-    setupEye("eye-confirm", "confirm");
-
-    // Signup form submission
-    document.getElementById("signupForm").addEventListener("submit", function (e) {
-      e.preventDefault();
-
-      const name = document.getElementById("fullname").value.trim();
-      const email = document.getElementById("email").value.trim().toLowerCase();
-      const username = document.getElementById("username").value.trim();
-      const password = document.getElementById("password").value;
-      const confirm = document.getElementById("confirm").value;
-      const message = document.getElementById("message");
-
-      message.style.color = "#f87171";
-
-      if (password !== confirm) {
-        message.textContent = "✕ Passwords do not match.";
-        return;
-      }
-
-      if (password.length < 6) {
-        message.textContent = "✕ Password must be at least 6 characters.";
-        return;
-      }
-
-      let users = [];
-      try {
-        users = JSON.parse(localStorage.getItem("users") || "[]");
-      } catch (err) {
-        users = [];
-      }
-
-      // Check against existing users or demo admin
-      if (email === "admin@gmail.com" || users.some(u => u.email === email)) {
-        message.textContent = "✕ An account with this email already exists.";
-        return;
-      }
-
-      users.push({ name, email, username, password, role: "Otaku Member" });
-      localStorage.setItem("users", JSON.stringify(users));
-
-      message.style.color = "#4ade80";
-      message.textContent = "✓ Account created successfully! Redirecting to sign in...";
-
-      const submitBtn = this.querySelector("button[type='submit']");
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = "Redirecting...";
-      }
-
-      setTimeout(function () {
-        window.location.href = "login.html";
-      }, 900);
-    });
-  </script>
+  <script src="Login.js"></script>
 </body>
 </html>

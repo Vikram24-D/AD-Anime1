@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AnimeDex — Explore Anime & Characters</title>
+  <title>AnimeDex — Explore Anime, Manga &amp; Characters</title>
   <link rel="stylesheet" href="AD-Anime.css" />
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
 </head>
 <body>
@@ -13,27 +13,31 @@
   <!-- Top Navigation Bar -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-icon">
+      <div class="brand-icon" aria-hidden="true">
         <i class="fa-solid fa-fire-flame-curved"></i>
       </div>
       <div>
         <h1 class="brand-title">AnimeDex</h1>
-        <span class="brand-tag">AniList Explorer</span>
+        <span class="brand-tag">AniList + MAL Explorer</span>
       </div>
     </div>
 
     <!-- Navigation Tabs -->
-    <nav class="nav-tabs">
-      <button type="button" class="tab-btn active" data-tab="characters">
-        <i class="fa-solid fa-users"></i>
+    <nav class="nav-tabs" aria-label="Main navigation">
+      <button type="button" class="tab-btn active" data-tab="characters" aria-label="Characters">
+        <i class="fa-solid fa-users" aria-hidden="true"></i>
         <span>Characters</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="trending">
-        <i class="fa-solid fa-chart-line"></i>
+      <button type="button" class="tab-btn" data-tab="trending" aria-label="Trending Anime">
+        <i class="fa-solid fa-tv" aria-hidden="true"></i>
         <span>Trending Anime</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="favorites">
-        <i class="fa-solid fa-heart"></i>
+      <button type="button" class="tab-btn" data-tab="manga" aria-label="Trending Manga">
+        <i class="fa-solid fa-book-open" aria-hidden="true"></i>
+        <span>Trending Manga</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="favorites" aria-label="Favorites">
+        <i class="fa-solid fa-heart" aria-hidden="true"></i>
         <span>Favorites</span>
         <span class="badge-count" id="fav-count">0</span>
       </button>
@@ -42,15 +46,15 @@
     <!-- User Profile & Actions -->
     <div class="user-menu">
       <div class="user-badge" id="user-badge">
-        <div class="avatar" id="user-avatar">A</div>
+        <div class="avatar" id="user-avatar">G</div>
         <div class="user-info">
-          <span class="user-name" id="user-name">Admin</span>
-          <span class="user-role" id="user-role">Administrator</span>
+          <span class="user-name" id="user-name">Guest Explorer</span>
+          <span class="user-role" id="user-role">Guest</span>
         </div>
       </div>
-      <button type="button" id="logout-btn" class="btn-ghost" title="Sign Out">
-        <i class="fa-solid fa-arrow-right-from-bracket"></i>
-        <span class="hide-sm">Logout</span>
+      <button type="button" id="logout-btn" class="btn-ghost" title="Sign Out" aria-label="Sign Out">
+        <i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i>
+        <span class="hide-sm" id="auth-action-label">Logout</span>
       </button>
     </div>
   </header>
@@ -62,35 +66,38 @@
     <section class="hero-section">
       <div class="hero-banner">
         <div class="hero-content">
-          <span class="hero-pill"><i class="fa-solid fa-sparkles"></i> Discover Anime Universe</span>
-          <h2>Explore Over 100,000+ Anime Characters & Series</h2>
-          <p>Powered by AniList GraphQL API with instant character data, media links, and personal favorites collection.</p>
+          <span class="hero-pill"><i class="fa-solid fa-sparkles" aria-hidden="true"></i> Multi-Source Character &amp; Media Dossier</span>
+          <h2>Search Any Anime or Manga Character</h2>
+          <p>Instant personal profiles (age, height, birthday, blood type), abilities &amp; strength breakdowns, image galleries, voice actors, and full anime/manga appearances.</p>
         </div>
       </div>
 
       <!-- Search Controls Bar -->
       <div class="search-panel">
-        <form id="search-form" class="search-form">
+        <form id="search-form" class="search-form" autocomplete="off">
           <div class="search-type-select">
             <select id="search-type" aria-label="Search Type">
-              <option value="characters">Characters</option>
+              <option value="characters">Characters (All)</option>
               <option value="anime">Anime Shows</option>
+              <option value="manga">Manga &amp; Novels</option>
             </select>
           </div>
           <div class="search-input-wrap">
-            <i class="fa-solid fa-magnifying-glass search-icon"></i>
+            <i class="fa-solid fa-magnifying-glass search-icon" aria-hidden="true"></i>
             <input
               type="text"
               id="search-input"
-              placeholder="Search by character or anime title (e.g. Gojo, Naruto, Attack on Titan)..."
+              placeholder="Search character, anime, or manga (e.g. Gojo, Luffy, Sung Jinwoo)..."
+              aria-label="Search anime, manga, or character"
               autocomplete="off"
             />
-            <button type="button" id="clear-search-btn" class="btn-clear" title="Clear input" style="display:none;">
-              <i class="fa-solid fa-xmark"></i>
+            <button type="button" id="clear-search-btn" class="btn-clear" title="Clear input" aria-label="Clear search input" style="display:none;">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
             </button>
+            <div id="search-suggestions" class="search-suggestions" role="listbox" style="display:none;"></div>
           </div>
           <button type="submit" class="btn-search">
-            <i class="fa-solid fa-magnifying-glass"></i>
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
             <span>Search</span>
           </button>
         </form>
@@ -105,6 +112,8 @@
           <button type="button" class="tag-btn" data-query="Zoro">Zoro</button>
           <button type="button" class="tag-btn" data-query="Makima">Makima</button>
           <button type="button" class="tag-btn" data-query="Tanjiro">Tanjiro</button>
+          <button type="button" class="tag-btn" data-query="Goku">Goku</button>
+          <button type="button" class="tag-btn" data-query="Sung Jinwoo">Sung Jinwoo</button>
         </div>
       </div>
     </section>
@@ -112,16 +121,23 @@
     <!-- Sub-header & Filters Bar -->
     <div class="content-header">
       <div class="content-heading">
-        <h3 id="section-title">Trending Characters</h3>
+        <h3 id="section-title">Popular Anime &amp; Manga Characters</h3>
         <span id="results-count" class="results-badge">Loading...</span>
       </div>
       <div class="content-actions">
-        <button type="button" id="refresh-btn" class="btn-refresh" title="Refresh current list">
-          <i class="fa-solid fa-arrows-rotate"></i>
+        <button type="button" id="refresh-btn" class="btn-refresh" title="Refresh current list" aria-label="Refresh current list">
+          <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
           <span>Refresh</span>
         </button>
+        <label for="filter-select" class="sort-label" id="filter-label">Filter:</label>
+        <select id="filter-select" class="sort-dropdown" aria-label="Filter results">
+          <option value="all">All</option>
+          <option value="Male">Male</option>
+          <option value="Female">Female</option>
+          <option value="has-age">Has Age Info</option>
+        </select>
         <label for="sort-select" class="sort-label">Sort:</label>
-        <select id="sort-select" class="sort-dropdown">
+        <select id="sort-select" class="sort-dropdown" aria-label="Sort results">
           <option value="popular">Most Popular</option>
           <option value="name">Alphabetical</option>
         </select>
@@ -137,33 +153,46 @@
     <!-- Load More Pagination Button -->
     <div class="load-more-wrap" id="load-more-wrap" style="display:none;">
       <button type="button" id="load-more-btn" class="btn-load-more">
-        <i class="fa-solid fa-arrows-rotate"></i> Load More
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> Load More
       </button>
     </div>
 
   </main>
 
-  <!-- Character & Anime Details Modal -->
-  <div id="detail-modal" class="modal-overlay" style="display:none;">
+  <!-- Character & Media Details Modal -->
+  <div id="detail-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-title" style="display:none;">
     <div class="modal-card">
       <button type="button" id="modal-close-btn" class="modal-close" aria-label="Close modal">
-        <i class="fa-solid fa-xmark"></i>
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
       </button>
       <div id="modal-content" class="modal-body"></div>
     </div>
   </div>
 
+  <!-- Full-size Image Lightbox -->
+  <div id="image-lightbox" class="lightbox-overlay" role="dialog" aria-modal="true" aria-label="Character image viewer" style="display:none;">
+    <button type="button" id="lightbox-close-btn" class="modal-close" aria-label="Close image viewer">
+      <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+    </button>
+    <img id="lightbox-img" src="" alt="Character artwork preview" />
+  </div>
+
   <!-- Toast Notification Container -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <!-- Footer -->
   <footer class="footer">
     <div class="footer-content">
       <div class="footer-brand">
-        <i class="fa-solid fa-fire-flame-curved"></i> AnimeDex
+        <i class="fa-solid fa-fire-flame-curved" aria-hidden="true"></i> AnimeDex
       </div>
-      <p>Data provided in real-time via <a href="https://anilist.gitbook.io/anilist-apiv2-docs/" target="_blank" rel="noopener">AniList GraphQL API</a>.</p>
-      <p class="copyright">Crafted for anime enthusiasts. All rights reserved.</p>
+      <p>
+        Real-time character &amp; media data via
+        <a href="https://anilist.gitbook.io/anilist-apiv2-docs/" target="_blank" rel="noopener noreferrer">AniList GraphQL API</a>
+        &amp;
+        <a href="https://docs.api.jikan.moe/" target="_blank" rel="noopener noreferrer">Jikan (MyAnimeList) API</a>.
+      </p>
+      <p class="copyright">Crafted for anime &amp; manga fans.</p>
     </div>
   </footer>
 

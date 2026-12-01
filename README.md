@@ -1,75 +1,17 @@
-# 🌌 AnimeDex — Ultimate Anime & Character Discovery Portal
+# AnimeDex — Anime & Manga Character Dossier
 
-A high-performance, modern, cyberpunk-anime themed client application for searching characters, exploring seasonal trending anime, and saving personal favorites, powered in real-time by the official **AniList GraphQL API**.
+An upgraded, cyberpunk-themed web application for searching anime and manga characters from across series and inspecting rich character dossiers powered in real time by the **AniList GraphQL API** and **Jikan (MyAnimeList) API**.
 
----
+## Key Features & Upgrades
 
-## ✨ Features
+- **Full Character Dossiers:** Displays structured personal info (**Age**, **Gender**, **Height**, **Weight**, **Birthday**, **Blood Type**, **Origin**, **Occupation**, **Affiliation**, and **Aliases**) extracted from API metadata and character bios.
+- **Image Gallery & Lightbox:** Pulls primary portraits from AniList plus extra character artworks from Jikan/MAL with click-to-zoom lightbox support.
+- **Strength, Abilities & Combat Profile:** Extracts ranks, grades, bounties, and signature abilities/techniques from bios, paired with a 5-stat combat profile (`Strength`, `Speed & Agility`, `Intelligence & Tactics`, `Durability`, `Energy / Abilities`) that you can customize and save locally.
+- **Anime & Manga Cross-Navigation:** Search across **Characters**, **Anime Shows**, and **Manga & Novels** with live autocomplete suggestions. Click any anime/manga appearance inside a character dossier (or any character inside a series modal) to jump straight to its details.
+- **Spoiler Protection & Clean Formatting:** Converts AniList markdown links into clickable references, hides `~!spoilers!~` behind click-to-reveal shields, and filters out empty metadata labels.
+- **Flexible Auth + Guest Mode:** Sign in with demo credentials (`admin@gmail.com` / `123456`), create a new local account, or jump right in via **Continue as Guest**.
 
-- 🔐 **Dual Auth Flow:** Secure client-side authentication with session tracking (`localStorage` / `sessionStorage`), password visibility toggles, and instant demo quick-fill (`admin@gmail.com` / `123456`).
-- 👥 **Character Explorer:** Real-time character search with full Japanese/English names, favorites count, and media appearance tags.
-- 📈 **Trending Anime:** Real-time trending anime showcase with community ratings, episode counts, and genre tags.
-- ❤️ **Personal Watchlist / Favorites:** Instant one-click bookmarking system persisted in local storage with a live navigation counter badge and toast notifications.
-- 🔍 **Interactive Detail Modal:** Frosted glass overlay presenting high-resolution artwork, spoiler-free synopses, and direct links to official AniList profiles.
-- ⚡ **Instant Search & Quick Tags:** Popular character tags (**Gojo**, **Luffy**, **Naruto**, **Levi**, **Zoro**, **Makima**, **Tanjiro**) for zero-latency queries.
-- 🔄 **One-Click Refresh:** Dedicated refresh button with spinning icon animation to reload the latest anime data.
-- 📱 **Fully Responsive:** Mobile-first layout with smooth transitions, custom scrollbars, and glassmorphism styling.
+## Running Locally
 
----
-
-## 🛠️ Tech Stack
-
-- **Frontend:** Vanilla HTML5, CSS3 (CSS Variables, Flexbox, CSS Grid, Glassmorphism), Vanilla JavaScript (ES6+, async/await, Fetch API).
-- **Data Source:** [AniList GraphQL API v2](https://anilist.gitbook.io/anilist-apiv2-docs/).
-- **Typography & Icons:** Google Fonts (`Poppins`, `Inter`), FontAwesome 6.5.2.
-
----
-
-## 🚀 Getting Started
-
-### Option 1: Direct Browser Launch
-Open `login.html` directly in any modern browser (Chrome, Edge, Firefox, Brave).
-
-### Option 2: Local HTTP Server
-Run the provided `start_app.bat` or run via command line:
-
-```bash
-# Using Python
-python -m http.server 8888
-
-# Using Node.js
-npx serve -p 8888
-```
-
-Then visit [http://localhost:8888/login.html](http://localhost:8888/login.html).
-
-### Default Credentials
-- **Email:** `admin@gmail.com`
-- **Password:** `123456`
-*(Or click the "Auto Fill" button on the sign-in screen)*
-
----
-
-## 📂 Project Structure
-
-```
-AD-Anime-fixed/
-│
-├── login.html          # Sign-in portal (glassmorphism UI, demo auto-fill)
-├── signup.html         # User registration with password validation
-├── Login.css           # Authentication styling
-├── Login.js            # Auth validator & session management
-│
-├── AD-Anime.html       # AnimeDex dashboard (tabs, search, cards, modal)
-├── AD-Anime.css        # Responsive dark cyberpunk stylesheet
-├── AD-Anime.js         # AniList GraphQL engine, favorites, and UI logic
-│
-├── start_app.bat       # Local dev server launcher
-├── push_to_github.bat  # Automated GitHub deployment script
-└── README.md           # Project documentation
-```
-
----
-
-## 📄 License
-This project is open source and available under the [MIT License](LICENSE). Data is provided by AniList.
+1. Run `start_app.bat` (or `npx serve -l 8888` / `python -m http.server 8888`).
+2. Open `http://localhost:8888/Login.html` or `http://localhost:8888/AD-Anime.html`.

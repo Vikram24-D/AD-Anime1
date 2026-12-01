@@ -1,75 +1,69 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AnimeDex — Sign In</title>
-  <link rel="stylesheet" href="Login.css">
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="Login.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
 </head>
 <body>
-
-  <div class="overlay">
-    <div class="card-box">
-      
-      <div class="brand-badge">
-        <i class="fa-solid fa-fire-flame-curved"></i>
+  <main class="auth-wrapper">
+    <section class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo"><i class="fa-solid fa-fire-flame-curved"></i></div>
         <h1>AnimeDex</h1>
-      </div>
-      
-      <p class="subtitle">Enter the realm of legendary anime & characters</p>
-
-      <!-- Quick Demo Access Bar -->
-      <div class="demo-pill">
-        <span><i class="fa-solid fa-key" style="margin-right:6px;"></i><strong>Demo:</strong> admin@gmail.com</span>
-        <button type="button" id="demo-fill-btn">Auto Fill</button>
+        <p>Enter the realm of anime &amp; manga characters</p>
       </div>
 
-      <form id="loginForm">
+      <div class="demo-box">
+        <span><i class="fa-solid fa-wand-magic-sparkles"></i> Demo: <strong>admin@gmail.com</strong></span>
+        <button type="button" id="autofill-btn" class="btn-autofill">Auto Fill</button>
+      </div>
 
-        <div class="inputBox">
-          <i class="fa-solid fa-envelope icon-prefix"></i>
-          <input type="email" id="email" placeholder="Email Address" required autocomplete="username">
+      <div id="auth-alert" class="auth-alert" role="alert"></div>
+
+      <form id="login-form" novalidate>
+        <div class="form-group">
+          <label for="login-email">Email Address</label>
+          <div class="input-wrap">
+            <i class="fa-solid fa-envelope input-icon"></i>
+            <input type="email" id="login-email" placeholder="you@example.com" autocomplete="email" required />
+          </div>
         </div>
 
-        <div class="inputBox">
-          <i class="fa-solid fa-lock icon-prefix"></i>
-          <input type="password" id="password" placeholder="Password" required autocomplete="current-password">
-          <i class="fa-solid fa-eye eye" id="eye" title="Toggle password visibility"></i>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <div class="input-wrap">
+            <i class="fa-solid fa-lock input-icon"></i>
+            <input type="password" id="login-password" placeholder="Enter your password" autocomplete="current-password" required />
+            <button type="button" class="toggle-password" data-target="login-password" aria-label="Show password">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
         </div>
 
-        <p id="message"></p>
-
-        <div class="remember-row">
-          <label>
-            <input type="checkbox" id="remember">
-            Remember Me
+        <div class="form-options">
+          <label class="checkbox-label">
+            <input type="checkbox" id="remember-me" checked />
+            <span>Remember Me</span>
           </label>
-          <a href="#" id="forgot-link">Forgot Password?</a>
+          <a href="AD-Anime.html" class="text-link">Skip to Explorer</a>
         </div>
 
-        <button type="submit" class="btn-login">SIGN IN</button>
-
-        <div class="divider">
-          <span>or sign in with</span>
-        </div>
-
-        <div class="social">
-          <i class="fab fa-google" title="Google Sign-In (Demo)"></i>
-          <i class="fab fa-facebook-f" title="Facebook Sign-In (Demo)"></i>
-          <i class="fab fa-apple" title="Apple ID (Demo)"></i>
-        </div>
-
-        <p class="signup-prompt">
-          Don't have an account?
-          <a href="signup.html">Create Account</a>
-        </p>
-
+        <button type="submit" class="btn-primary">SIGN IN</button>
+        <button type="button" id="guest-btn" class="btn-secondary">
+          <i class="fa-solid fa-user-astronaut"></i>
+          <span>Continue as Guest</span>
+        </button>
       </form>
 
-    </div>
-  </div>
+      <p class="auth-footer">
+        New to AnimeDex? <a href="signup.html" class="text-link">Create Account</a>
+      </p>
+    </section>
+  </main>
 
   <script src="Login.js"></script>
 </body>

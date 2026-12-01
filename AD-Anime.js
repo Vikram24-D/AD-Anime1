@@ -1,693 +1,1666 @@
-// =========================================================================
-// AnimeDex Engine - High Performance Client Application
-// Auth Guard, AniList GraphQL Client, Tab Switching, Favorites & Modals
-// =========================================================================
+const ANILIST_ENDPOINT = "https://graphql.anilist.co";
+const JIKAN_ENDPOINT = "https://api.jikan.moe/v4";
+const SESSION_KEY = "animedex_session";
+const FAVORITES_KEY = "animedex_favorites_v2";
+const CUSTOM_STATS_KEY = "animedex_custom_stats_v1";
 
-(function () {
-  "use strict";
+const CHARACTER_FIELDS = `
+  id
+  name { full native alternative }
+  image { large medium }
+  description(asHtml: false)
+  gender
+  age
+  dateOfBirth { year month day }
+  bloodType
+  favourites
+  siteUrl
+  media(sort: [POPULARITY_DESC], perPage: 10) {
+    edges {
+      characterRole
+      voiceActors(language: JAPANESE, sort: [FAVOURITES_DESC]) {
+        id
+        name { full native }
+        image { medium }
+        languageV2
+        siteUrl
+      }
+      node {
+        id
+        type
+        format
+        title { romaji english native }
+        coverImage { large medium }
+        startDate { year }
+        episodes
+        chapters
+        averageScore
+        genres
+        siteUrl
+      }
+    }
+  }
+`;
 
-  // ---- 1. Authentication Route Guard ----
-  function isLoggedIn() {
-    return (
-      localStorage.getItem("isLoggedIn") === "true" ||
-      sessionStorage.getItem("isLoggedIn") === "true"
-    );
+const MEDIA_FIELDS = `
+  id
+  type
+  format
+  title { romaji english native }
+  coverImage { extraLarge large medium }
+  bannerImage
+  description(asHtml: false)
+  episodes
+  chapters
+  volumes
+  status
+  averageScore
+  popularity
+  favourites
+  genres
+  startDate { year }
+  studios(isMain: true) { nodes { name } }
+  characters(sort: [ROLE, FAVOURITES_DESC], perPage: 12) {
+    edges {
+      role
+      node {
+        id
+        name { full native }
+        image { large medium }
+        gender
+        age
+        favourites
+        siteUrl
+      }
+    }
+  }
+  siteUrl
+`;
+
+const state = {
+  activeTab: "characters",
+  searchType: "characters",
+  query: "",
+  sort: "popular",
+  filter: "all",
+  page: 1,
+  hasNextPage: false,
+  items: [],
+  favorites: [],
+  characterCache: new Map(),
+  mediaCache: new Map(),
+  jikanCache: new Map(),
+  debounceTimer: null,
+  isLoading: false
+};
+
+// -------------------- Pure Utility & Parsing Helpers --------------------
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeHttpUrl(url) {
+  if (typeof url !== "string") return "#";
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return "#";
+}
+
+function formatDateOfBirth(dob) {
+  if (!dob) return "";
+  const months = [
+    "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+  ];
+  const parts = [];
+  if (dob.month && months[dob.month]) parts.push(months[dob.month]);
+  if (dob.day) parts.push(String(dob.day));
+  if (dob.year) parts.push(String(dob.year));
+  return parts.join(" ").trim();
+}
+
+function normalizeText(raw) {
+  if (!raw) return "";
+  return String(raw)
+    .replace(/\r\n/g, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/?(p|div|li)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/\*\*(.+?)\*\*/g, "$1");
+}
+
+function stripMarkdownForPreview(raw) {
+  if (!raw) return "";
+  return normalizeText(raw)
+    .replace(/~!([\s\S]*?)!~/g, "")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
+    .replace(/\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+const KEY_FIELD_MAP = [
+  { key: "height", labels: ["height", "stature"] },
+  { key: "weight", labels: ["weight", "mass"] },
+  { key: "age", labels: ["age"] },
+  { key: "birthday", labels: ["birthday", "birth date", "date of birth", "born", "dob"] },
+  { key: "bloodType", labels: ["blood type", "blood"] },
+  { key: "gender", labels: ["gender", "sex"] },
+  { key: "origin", labels: ["origin", "birthplace", "hometown", "home", "nationality", "species", "race"] },
+  { key: "occupation", labels: ["occupation", "profession", "job", "role", "position"] },
+  { key: "affiliation", labels: ["affiliation", "affiliations", "team", "organization", "guild", "squad", "faction", "crew"] },
+  { key: "rank", labels: ["rank", "grade", "class", "tier", "status"] },
+  { key: "bounty", labels: ["bounty", "reward"] },
+  {
+    key: "abilities",
+    labels: [
+      "abilities", "ability", "powers", "power", "cursed technique", "technique",
+      "techniques", "devil fruit", "quirk", "nen", "nen type", "breathing style",
+      "magic", "weapons", "weapon", "zanpakuto", "stand", "skills", "specialties"
+    ]
+  }
+];
+
+function matchMetadataField(rawLabel) {
+  const clean = rawLabel.trim().toLowerCase().replace(/[:*_-]+$/g, "").trim();
+  for (const entry of KEY_FIELD_MAP) {
+    if (entry.labels.includes(clean)) {
+      return entry.key;
+    }
+  }
+  return null;
+}
+
+function parseCharacterIntel(character, extraAbout = "") {
+  const combinedSource = [character?.description || "", extraAbout || ""]
+    .filter(Boolean)
+    .join("\n");
+
+  const normalized = normalizeText(combinedSource);
+  const lines = normalized.split("\n");
+  const parsed = {};
+  const narrativeLines = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (narrativeLines.length > 0 && narrativeLines[narrativeLines.length - 1] !== "") {
+        narrativeLines.push("");
+      }
+      continue;
+    }
+
+    const colonIndex = trimmed.indexOf(":");
+    if (colonIndex > 0 && colonIndex <= 32) {
+      const labelPart = trimmed.slice(0, colonIndex);
+      const valuePart = trimmed.slice(colonIndex + 1).trim();
+      const fieldKey = matchMetadataField(labelPart);
+
+      if (fieldKey) {
+        const cleanVal = stripMarkdownForPreview(valuePart);
+        if (cleanVal && !/^[-–—?]+$/.test(cleanVal) && !/^unknown$/i.test(cleanVal)) {
+          if (!parsed[fieldKey]) {
+            parsed[fieldKey] = cleanVal;
+          }
+        }
+        // Always drop metadata lines from narrative so empty fields like "Bounty:" never leak!
+        continue;
+      }
+    }
+
+    narrativeLines.push(trimmed);
   }
 
-  if (!isLoggedIn()) {
-    window.location.replace("login.html");
+  const dobFromApi = formatDateOfBirth(character?.dateOfBirth);
+  const info = {
+    age: character?.age ? String(character.age) : parsed.age || "",
+    gender: character?.gender || parsed.gender || "",
+    birthday: dobFromApi || parsed.birthday || "",
+    bloodType: character?.bloodType || parsed.bloodType || "",
+    height: parsed.height || "",
+    weight: parsed.weight || "",
+    origin: parsed.origin || "",
+    occupation: parsed.occupation || "",
+    affiliation: parsed.affiliation || "",
+    rank: parsed.rank || "",
+    bounty: parsed.bounty || "",
+    abilities: parsed.abilities || ""
+  };
+
+  const narrativeRaw = narrativeLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const previewText = stripMarkdownForPreview(narrativeRaw) ||
+    [info.occupation, info.affiliation, info.abilities].filter(Boolean).join(" • ") ||
+    "No detailed biography available yet.";
+
+  return {
+    info,
+    narrativeRaw,
+    previewText
+  };
+}
+
+function formatBioHtml(rawText) {
+  if (!rawText) {
+    return "<p>No biography text provided for this character yet.</p>";
+  }
+
+  // Tokenize spoilers ~! ... !~ and markdown links [text](url) safely
+  let working = escapeHtml(rawText);
+
+  working = working.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+    const safeUrl = escapeHtml(sanitizeHttpUrl(url));
+    return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+
+  working = working.replace(/~!([\s\S]*?)!~/g, (_, spoilerBody) => {
+    return `<span class="spoiler-tag" role="button" tabindex="0" title="Click to reveal spoiler">${spoilerBody}</span>`;
+  });
+
+  return working.replace(/\n/g, "<br>");
+}
+
+function extractAbilitiesList(intel, character) {
+  const tokens = [];
+  if (intel.info.abilities) {
+    intel.info.abilities.split(/[,;/•]+/).forEach((part) => {
+      const clean = part.trim();
+      if (clean && clean.length <= 48) tokens.push(clean);
+    });
+  }
+  if (intel.info.rank) tokens.push(`Rank: ${intel.info.rank}`);
+  if (intel.info.bounty) tokens.push(`Bounty: ${intel.info.bounty}`);
+
+  const genres = new Set();
+  (character?.media?.edges || []).forEach((edge) => {
+    (edge?.node?.genres || []).forEach((g) => genres.add(g));
+  });
+
+  if (tokens.length === 0 && genres.size > 0) {
+    Array.from(genres).slice(0, 4).forEach((g) => tokens.push(`${g} Universe`));
+  }
+
+  return Array.from(new Set(tokens)).slice(0, 8);
+}
+
+function hashSeed(input) {
+  const str = String(input || "animedex");
+  let hash = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return hash;
+}
+
+function deriveCombatProfile(character, intel, customStore = null) {
+  const idKey = String(character?.id || "");
+  if (customStore && customStore[idKey]) {
+    return { ...customStore[idKey], isCustom: true };
+  }
+
+  const edges = character?.media?.edges || [];
+  const isMain = edges.some((e) => e.characterRole === "MAIN");
+  const allGenres = edges.flatMap((e) => e.node?.genres || []);
+  const hasAction = allGenres.some((g) => ["Action", "Adventure", "Fantasy", "Supernatural", "Sci-Fi"].includes(g));
+  const hasMystery = allGenres.some((g) => ["Mystery", "Psychological", "Thriller", "Drama"].includes(g));
+  const hasAbilities = Boolean(intel.info.abilities || intel.info.rank || intel.info.bounty);
+  const popBoost = Math.min(18, Math.round(Math.log10((character?.favourites || 10) + 10) * 4));
+  const seed = hashSeed(character?.id || character?.name?.full);
+
+  const clamp = (val) => Math.max(30, Math.min(99, Math.round(val)));
+  const base = isMain ? 66 : 52;
+  const actionBonus = hasAction ? 14 : -4;
+
+  return {
+    isCustom: false,
+    strength: clamp(base + actionBonus + (hasAbilities ? 8 : 0) + (seed % 11) + popBoost * 0.4),
+    speed: clamp(base + actionBonus + ((seed >> 3) % 13) + popBoost * 0.35),
+    intelligence: clamp((hasMystery ? 78 : 64) + (isMain ? 6 : 2) + ((seed >> 6) % 12)),
+    durability: clamp(base + (hasAction ? 12 : -2) + ((seed >> 9) % 12) + popBoost * 0.3),
+    energy: clamp((hasAbilities ? 76 : 50) + (hasAction ? 8 : 0) + ((seed >> 12) % 14))
+  };
+}
+
+function getMediaTitle(media) {
+  if (!media?.title) return "Unknown Series";
+  return media.title.english || media.title.romaji || media.title.native || "Unknown Series";
+}
+
+function getPrimaryMedia(character) {
+  const edge = character?.media?.edges?.[0];
+  if (!edge?.node) return null;
+  return {
+    id: edge.node.id,
+    type: edge.node.type || "ANIME",
+    format: edge.node.format || edge.node.type || "ANIME",
+    title: getMediaTitle(edge.node),
+    role: edge.characterRole || ""
+  };
+}
+
+function filterAndSortItems(items, { tab, filter, sort }) {
+  let list = [...items];
+
+  if (tab === "characters" || tab === "search-characters") {
+    if (filter === "Male" || filter === "Female") {
+      list = list.filter((c) => (c.gender || "").toLowerCase() === filter.toLowerCase());
+    } else if (filter === "has-age") {
+      list = list.filter((c) => Boolean(parseCharacterIntel(c).info.age));
+    }
+
+    if (sort === "name") {
+      list.sort((a, b) => (a.name?.full || "").localeCompare(b.name?.full || ""));
+    } else {
+      list.sort((a, b) => (b.favourites || 0) - (a.favourites || 0));
+    }
+  } else if (tab === "trending" || tab === "manga" || tab === "search-media") {
+    if (filter && filter !== "all") {
+      list = list.filter((m) => (m.format || m.type) === filter);
+    }
+    if (sort === "name") {
+      list.sort((a, b) => getMediaTitle(a).localeCompare(getMediaTitle(b)));
+    } else if (sort === "score") {
+      list.sort((a, b) => (b.averageScore || 0) - (a.averageScore || 0));
+    } else {
+      list.sort((a, b) => (b.popularity || b.favourites || 0) - (a.popularity || a.favourites || 0));
+    }
+  }
+
+  return list;
+}
+
+// -------------------- Storage Helpers --------------------
+
+function loadSession() {
+  const raw = localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.name) return parsed;
+    } catch (_) {
+      // Fallback to guest
+    }
+  }
+  return { name: "Guest Explorer", email: "guest@animedex.local", role: "Guest", isGuest: true };
+}
+
+function loadFavorites() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveFavorites(list) {
+  localStorage.setItem(FAVORITES_KEY, JSON.stringify(list));
+}
+
+function loadCustomStats() {
+  try {
+    return JSON.parse(localStorage.getItem(CUSTOM_STATS_KEY) || "{}") || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveCustomStats(id, stats) {
+  const all = loadCustomStats();
+  all[String(id)] = stats;
+  localStorage.setItem(CUSTOM_STATS_KEY, JSON.stringify(all));
+}
+
+// -------------------- API Clients --------------------
+
+async function fetchAniList(query, variables = {}) {
+  const cleanVars = Object.fromEntries(
+    Object.entries(variables).filter(([, v]) => v !== undefined && v !== null && v !== "")
+  );
+
+  const response = await fetch(ANILIST_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json"
+    },
+    body: JSON.stringify({ query, variables: cleanVars })
+  });
+
+  if (!response.ok) {
+    throw new Error(`AniList API returned HTTP ${response.status}`);
+  }
+
+  const payload = await response.json();
+  if (payload.errors && payload.errors.length > 0) {
+    throw new Error(payload.errors[0].message || "AniList GraphQL error");
+  }
+  return payload.data;
+}
+
+async function searchCharactersApi(search, page = 1, perPage = 12) {
+  const gql = `
+    query ($page: Int, $perPage: Int, $search: String, $sort: [CharacterSort]) {
+      Page(page: $page, perPage: $perPage) {
+        pageInfo { hasNextPage total }
+        characters(search: $search, sort: $sort) {
+          ${CHARACTER_FIELDS}
+        }
+      }
+    }
+  `;
+  const sort = search ? ["SEARCH_MATCH", "FAVOURITES_DESC"] : ["FAVOURITES_DESC"];
+  const data = await fetchAniList(gql, { page, perPage, search: search || undefined, sort });
+  return {
+    items: data.Page.characters || [],
+    hasNextPage: Boolean(data.Page.pageInfo?.hasNextPage)
+  };
+}
+
+async function searchMediaApi(type, search, page = 1, perPage = 12) {
+  const gql = `
+    query ($page: Int, $perPage: Int, $search: String, $type: MediaType, $sort: [MediaSort]) {
+      Page(page: $page, perPage: $perPage) {
+        pageInfo { hasNextPage total }
+        media(search: $search, type: $type, sort: $sort, isAdult: false) {
+          ${MEDIA_FIELDS}
+        }
+      }
+    }
+  `;
+  const sort = search ? ["SEARCH_MATCH", "POPULARITY_DESC"] : ["TRENDING_DESC", "POPULARITY_DESC"];
+  const data = await fetchAniList(gql, { page, perPage, search: search || undefined, type, sort });
+  return {
+    items: data.Page.media || [],
+    hasNextPage: Boolean(data.Page.pageInfo?.hasNextPage)
+  };
+}
+
+async function fetchCharacterById(id) {
+  if (state.characterCache.has(id)) return state.characterCache.get(id);
+  const gql = `
+    query ($id: Int) {
+      Character(id: $id) {
+        ${CHARACTER_FIELDS}
+      }
+    }
+  `;
+  const data = await fetchAniList(gql, { id: Number(id) });
+  if (data.Character) {
+    state.characterCache.set(id, data.Character);
+  }
+  return data.Character;
+}
+
+async function fetchMediaById(id) {
+  if (state.mediaCache.has(id)) return state.mediaCache.get(id);
+  const gql = `
+    query ($id: Int) {
+      Media(id: $id) {
+        ${MEDIA_FIELDS}
+      }
+    }
+  `;
+  const data = await fetchAniList(gql, { id: Number(id) });
+  if (data.Media) {
+    state.mediaCache.set(id, data.Media);
+  }
+  return data.Media;
+}
+
+async function fetchJikanCharacterExtras(name) {
+  if (!name) return null;
+  const cacheKey = name.toLowerCase().trim();
+  if (state.jikanCache.has(cacheKey)) {
+    return state.jikanCache.get(cacheKey);
+  }
+
+  try {
+    const candidates = [name.trim()];
+    const normalizedName = name.trim().replace(/ou/gi, "o").replace(/uu/gi, "u");
+    if (normalizedName.toLowerCase() !== candidates[0].toLowerCase()) {
+      candidates.push(normalizedName);
+    }
+
+    let match = null;
+    for (const queryName of candidates) {
+      const searchResp = await fetch(`${JIKAN_ENDPOINT}/characters?q=${encodeURIComponent(queryName)}&limit=3`);
+      if (!searchResp.ok) continue;
+      const searchJson = await searchResp.json();
+      if (searchJson.data && searchJson.data.length > 0) {
+        match = searchJson.data[0];
+        break;
+      }
+    }
+    if (!match) return null;
+
+    let pictures = [];
+    try {
+      const picResp = await fetch(`${JIKAN_ENDPOINT}/characters/${match.mal_id}/pictures`);
+      if (picResp.ok) {
+        const picJson = await picResp.json();
+        pictures = (picJson.data || [])
+          .map((p) => p?.jpg?.image_url)
+          .filter((url) => Boolean(url));
+      }
+    } catch (_) {
+      // Optional pictures gallery; ignore if rate-limited.
+    }
+
+    const result = {
+      malId: match.mal_id,
+      about: match.about || "",
+      nicknames: match.nicknames || [],
+      pictures: Array.from(new Set(pictures)).slice(0, 8)
+    };
+    state.jikanCache.set(cacheKey, result);
+    return result;
+  } catch (_) {
+    return null;
+  }
+}
+
+// -------------------- UI Rendering --------------------
+
+function showToast(message) {
+  const container = document.getElementById("toast-container");
+  if (!container) return;
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  toast.textContent = message;
+  container.appendChild(toast);
+  setTimeout(() => {
+    toast.remove();
+  }, 2600);
+}
+
+function setStatus(message = "", isError = false) {
+  const el = document.getElementById("status");
+  if (!el) return;
+  if (!message) {
+    el.style.display = "none";
+    el.textContent = "";
+    el.className = "status-banner";
+    return;
+  }
+  el.style.display = "block";
+  el.textContent = message;
+  el.className = isError ? "status-banner error" : "status-banner";
+}
+
+function renderSkeletons(count = 8) {
+  const grid = document.getElementById("results");
+  if (!grid) return;
+  grid.innerHTML = Array.from({ length: count }, () => '<div class="skeleton-card"></div>').join("");
+}
+
+function isFavorited(kind, id) {
+  return state.favorites.some((item) => item._kind === kind && Number(item.id) === Number(id));
+}
+
+function updateFavoritesCount() {
+  const badge = document.getElementById("fav-count");
+  if (badge) badge.textContent = String(state.favorites.length);
+}
+
+function toggleFavoriteItem(kind, itemData) {
+  const idx = state.favorites.findIndex((f) => f._kind === kind && Number(f.id) === Number(itemData.id));
+  if (idx >= 0) {
+    state.favorites.splice(idx, 1);
+    showToast("Removed from Favorites");
+  } else {
+    state.favorites.unshift({ ...itemData, _kind: kind });
+    showToast(`Saved ${kind === "character" ? itemData.name?.full : getMediaTitle(itemData)} to Favorites`);
+  }
+  saveFavorites(state.favorites);
+  updateFavoritesCount();
+  if (state.activeTab === "favorites") {
+    renderResults();
+  } else {
+    // Sync heart states on visible cards
+    document.querySelectorAll(`.card-fav-btn[data-kind="${kind}"][data-id="${itemData.id}"]`).forEach((btn) => {
+      const active = isFavorited(kind, itemData.id);
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
+}
+
+function buildCharacterCardHtml(char) {
+  const intel = parseCharacterIntel(char);
+  const primaryMedia = getPrimaryMedia(char);
+  const favActive = isFavorited("character", char.id);
+  const imgUrl = escapeHtml(sanitizeHttpUrl(char.image?.large || char.image?.medium || ""));
+  const fullName = escapeHtml(char.name?.full || "Unknown Character");
+  const nativeName = escapeHtml(char.name?.native || "");
+  const favCount = Number(char.favourites || 0).toLocaleString();
+
+  const facts = [];
+  if (intel.info.age) facts.push(`<span class="mini-fact">Age: ${escapeHtml(intel.info.age)}</span>`);
+  if (intel.info.height) facts.push(`<span class="mini-fact purple">Height: ${escapeHtml(intel.info.height)}</span>`);
+  if (intel.info.gender) facts.push(`<span class="mini-fact">${escapeHtml(intel.info.gender)}</span>`);
+
+  const originIcon = primaryMedia?.type === "MANGA" ? "fa-book-open" : "fa-tv";
+  const originLabel = primaryMedia ? escapeHtml(primaryMedia.title) : "Anime & Manga";
+
+  return `
+    <article class="card" data-kind="character" data-id="${char.id}">
+      <div class="card-media open-detail-trigger" data-kind="character" data-id="${char.id}">
+        <img src="${imgUrl}" alt="${fullName}" loading="lazy" />
+        <button type="button" class="card-fav-btn ${favActive ? "active" : ""}" data-kind="character" data-id="${char.id}" aria-label="Toggle favorite for ${fullName}" aria-pressed="${favActive}">
+          <i class="fa-solid fa-heart" aria-hidden="true"></i>
+        </button>
+        <span class="card-stat-pill"><i class="fa-solid fa-heart" aria-hidden="true"></i> ${favCount}</span>
+      </div>
+      <div class="card-body">
+        <div class="card-origin"><i class="fa-solid ${originIcon}" aria-hidden="true"></i> <span>${originLabel}</span></div>
+        <h4 class="card-title">${fullName}</h4>
+        ${nativeName ? `<div class="card-native">${nativeName}</div>` : ""}
+        ${facts.length ? `<div class="card-mini-facts">${facts.join("")}</div>` : ""}
+        <p class="card-desc">${escapeHtml(intel.previewText)}</p>
+        <div class="card-footer">
+          <button type="button" class="btn-details open-detail-trigger" data-kind="character" data-id="${char.id}">
+            <i class="fa-solid fa-id-card" aria-hidden="true"></i>
+            <span>View Dossier</span>
+          </button>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function buildMediaCardHtml(media) {
+  const favActive = isFavorited("media", media.id);
+  const title = escapeHtml(getMediaTitle(media));
+  const nativeTitle = escapeHtml(media.title?.native || "");
+  const imgUrl = escapeHtml(sanitizeHttpUrl(media.coverImage?.large || media.coverImage?.medium || ""));
+  const score = media.averageScore ? `${media.averageScore}%` : "N/A";
+  const formatLabel = escapeHtml(media.format || media.type || "ANIME");
+  const countText = media.type === "MANGA"
+    ? (media.chapters ? `${media.chapters} ch` : "Ongoing")
+    : (media.episodes ? `${media.episodes} eps` : "Ongoing");
+  const year = media.startDate?.year ? ` • ${media.startDate.year}` : "";
+  const preview = stripMarkdownForPreview(media.description) || "No synopsis available.";
+  const genres = (media.genres || []).slice(0, 3)
+    .map((g) => `<span class="mini-fact">${escapeHtml(g)}</span>`)
+    .join("");
+
+  return `
+    <article class="card" data-kind="media" data-id="${media.id}">
+      <div class="card-media open-detail-trigger" data-kind="media" data-id="${media.id}">
+        <img src="${imgUrl}" alt="${title}" loading="lazy" />
+        <button type="button" class="card-fav-btn ${favActive ? "active" : ""}" data-kind="media" data-id="${media.id}" aria-label="Toggle favorite for ${title}" aria-pressed="${favActive}">
+          <i class="fa-solid fa-heart" aria-hidden="true"></i>
+        </button>
+        <span class="card-stat-pill score"><i class="fa-solid fa-star" aria-hidden="true"></i> ${score}</span>
+      </div>
+      <div class="card-body">
+        <div class="card-origin"><i class="fa-solid ${media.type === "MANGA" ? "fa-book-open" : "fa-tv"}" aria-hidden="true"></i> <span>${formatLabel} • ${countText}${year}</span></div>
+        <h4 class="card-title">${title}</h4>
+        ${nativeTitle ? `<div class="card-native">${nativeTitle}</div>` : ""}
+        ${genres ? `<div class="card-mini-facts">${genres}</div>` : ""}
+        <p class="card-desc">${escapeHtml(preview)}</p>
+        <div class="card-footer">
+          <button type="button" class="btn-details open-detail-trigger" data-kind="media" data-id="${media.id}">
+            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+            <span>View Details</span>
+          </button>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function getEffectiveViewMode() {
+  if (state.activeTab === "favorites") return "favorites";
+  if (state.query) {
+    return state.searchType === "characters" ? "search-characters" : "search-media";
+  }
+  return state.activeTab;
+}
+
+function updateFilterDropdownOptions(mode) {
+  const filterSelect = document.getElementById("filter-select");
+  const sortSelect = document.getElementById("sort-select");
+  if (!filterSelect || !sortSelect) return;
+
+  const isCharMode = mode === "characters" || mode === "search-characters";
+  const currentFilter = filterSelect.value;
+
+  if (isCharMode) {
+    filterSelect.innerHTML = `
+      <option value="all">All Genders</option>
+      <option value="Male">Male</option>
+      <option value="Female">Female</option>
+      <option value="has-age">Has Age Info</option>
+    `;
+    sortSelect.innerHTML = `
+      <option value="popular">Most Popular</option>
+      <option value="name">Alphabetical</option>
+    `;
+  } else if (mode === "favorites") {
+    filterSelect.innerHTML = `
+      <option value="all">All Saved</option>
+      <option value="character">Characters Only</option>
+      <option value="media">Anime &amp; Manga Only</option>
+    `;
+    sortSelect.innerHTML = `
+      <option value="recent">Recently Saved</option>
+      <option value="name">Alphabetical</option>
+    `;
+  } else {
+    filterSelect.innerHTML = `
+      <option value="all">All Formats</option>
+      <option value="TV">TV Series</option>
+      <option value="MOVIE">Movies</option>
+      <option value="MANGA">Manga</option>
+      <option value="ONE_SHOT">One-Shot</option>
+      <option value="NOVEL">Light Novel</option>
+    `;
+    sortSelect.innerHTML = `
+      <option value="popular">Most Popular</option>
+      <option value="score">Highest Rated</option>
+      <option value="name">Alphabetical</option>
+    `;
+  }
+
+  if (Array.from(filterSelect.options).some((o) => o.value === currentFilter)) {
+    filterSelect.value = currentFilter;
+  } else {
+    state.filter = "all";
+  }
+}
+
+function renderResults() {
+  const grid = document.getElementById("results");
+  const countBadge = document.getElementById("results-count");
+  const loadMoreWrap = document.getElementById("load-more-wrap");
+  if (!grid || !countBadge) return;
+
+  const mode = getEffectiveViewMode();
+  let displayed = [];
+
+  if (mode === "favorites") {
+    displayed = [...state.favorites];
+    if (state.filter === "character" || state.filter === "media") {
+      displayed = displayed.filter((item) => item._kind === state.filter);
+    }
+    if (state.sort === "name") {
+      displayed.sort((a, b) => {
+        const nameA = a._kind === "character" ? (a.name?.full || "") : getMediaTitle(a);
+        const nameB = b._kind === "character" ? (b.name?.full || "") : getMediaTitle(b);
+        return nameA.localeCompare(nameB);
+      });
+    }
+    if (loadMoreWrap) loadMoreWrap.style.display = "none";
+  } else {
+    displayed = filterAndSortItems(state.items, {
+      tab: mode,
+      filter: state.filter,
+      sort: state.sort
+    });
+    if (loadMoreWrap) {
+      loadMoreWrap.style.display = state.hasNextPage ? "flex" : "none";
+    }
+  }
+
+  countBadge.textContent = `${displayed.length} item${displayed.length === 1 ? "" : "s"}`;
+
+  if (displayed.length === 0) {
+    setStatus(
+      mode === "favorites"
+        ? "No favorites saved yet. Click the heart icon on any character, anime, or manga card!"
+        : "No results matched your search or filter. Try clearing the filter or searching another name."
+    );
+    grid.innerHTML = "";
     return;
   }
 
-  // Load and display current user profile
-  try {
-    const rawUser = localStorage.getItem("currentUser") || sessionStorage.getItem("currentUser");
-    const user = rawUser ? JSON.parse(rawUser) : { name: "Admin", role: "Administrator" };
-    const nameEl = document.getElementById("user-name");
-    const roleEl = document.getElementById("user-role");
-    const avatarEl = document.getElementById("user-avatar");
-
-    if (nameEl) nameEl.textContent = user.name || "Admin";
-    if (roleEl) roleEl.textContent = user.role || "Administrator";
-    if (avatarEl) avatarEl.textContent = (user.name || "A").charAt(0).toUpperCase();
-  } catch (err) {
-    console.warn("Could not parse user profile:", err);
-  }
-
-  // Logout action
-  const logoutBtn = document.getElementById("logout-btn");
-  if (logoutBtn) {
-    logoutBtn.addEventListener("click", function () {
-      localStorage.removeItem("isLoggedIn");
-      sessionStorage.removeItem("isLoggedIn");
-      localStorage.removeItem("currentUser");
-      sessionStorage.removeItem("currentUser");
-      window.location.href = "login.html";
-    });
-  }
-
-  // ---- 2. Application State ----
-  const state = {
-    currentTab: "characters", // 'characters' | 'trending' | 'favorites'
-    searchType: "characters", // 'characters' | 'anime'
-    searchQuery: "",
-    page: 1,
-    hasMore: false,
-    items: [],
-    favorites: loadFavorites()
-  };
-
-  const ANILIST_URL = "https://graphql.anilist.co";
-
-  // DOM Elements
-  const form = document.getElementById("search-form");
-  const input = document.getElementById("search-input");
-  const clearBtn = document.getElementById("clear-search-btn");
-  const typeSelect = document.getElementById("search-type");
-  const resultsEl = document.getElementById("results");
-  const statusEl = document.getElementById("status");
-  const sectionTitle = document.getElementById("section-title");
-  const resultsCount = document.getElementById("results-count");
-  const sortSelect = document.getElementById("sort-select");
-  const loadMoreWrap = document.getElementById("load-more-wrap");
-  const loadMoreBtn = document.getElementById("load-more-btn");
-  const favCountBadge = document.getElementById("fav-count");
-  const modal = document.getElementById("detail-modal");
-  const modalCloseBtn = document.getElementById("modal-close-btn");
-  const modalContent = document.getElementById("modal-content");
-  const toastContainer = document.getElementById("toast-container");
-
-  // ---- 3. AniList GraphQL Queries ----
-  const QUERIES = {
-    POPULAR_CHARACTERS: `
-      query ($page: Int) {
-        Page(page: $page, perPage: 12) {
-          pageInfo { hasNextPage }
-          characters(sort: FAVOURITES_DESC) {
-            id
-            name { full native }
-            image { large }
-            description
-            favourites
-            media(perPage: 1) {
-              nodes { title { english romaji } }
-            }
-          }
-        }
-      }`,
-
-    SEARCH_CHARACTERS: `
-      query ($search: String, $page: Int) {
-        Page(page: $page, perPage: 12) {
-          pageInfo { hasNextPage }
-          characters(search: $search) {
-            id
-            name { full native }
-            image { large }
-            description
-            favourites
-            media(perPage: 1) {
-              nodes { title { english romaji } }
-            }
-          }
-        }
-      }`,
-
-    TRENDING_ANIME: `
-      query ($page: Int) {
-        Page(page: $page, perPage: 12) {
-          pageInfo { hasNextPage }
-          media(type: ANIME, sort: TRENDING_DESC) {
-            id
-            title { english romaji native }
-            coverImage { large extraLarge }
-            description
-            averageScore
-            episodes
-            genres
-            siteUrl
-          }
-        }
-      }`,
-
-    SEARCH_ANIME: `
-      query ($search: String, $page: Int) {
-        Page(page: $page, perPage: 12) {
-          pageInfo { hasNextPage }
-          media(search: $search, type: ANIME, sort: POPULARITY_DESC) {
-            id
-            title { english romaji native }
-            coverImage { large extraLarge }
-            description
-            averageScore
-            episodes
-            genres
-            siteUrl
-          }
-        }
-      }`
-  };
-
-  // ---- 4. Helper Utilities ----
-  function escapeHtml(text) {
-    if (!text) return "";
-    return String(text)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  function cleanDescription(text) {
-    if (!text) return "No description available.";
-    return text
-      .replace(/~!.*?!~/gs, "")
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<[^>]+>/g, "")
-      .replace(/[_*]{2}/g, "")
-      .trim();
-  }
-
-  function showToast(message, icon = "fa-check") {
-    if (!toastContainer) return;
-    const toast = document.createElement("div");
-    toast.className = "toast";
-    toast.innerHTML = `<i class="fa-solid ${icon}" style="color:#38bdf8;"></i><span>${escapeHtml(message)}</span>`;
-    toastContainer.appendChild(toast);
-
-    setTimeout(() => {
-      toast.style.opacity = "0";
-      toast.style.transform = "translateX(100%)";
-      toast.style.transition = "all 0.3s ease";
-      setTimeout(() => toast.remove(), 300);
-    }, 2800);
-  }
-
-  // ---- 5. Favorites Persistence ----
-  function loadFavorites() {
-    try {
-      return JSON.parse(localStorage.getItem("animedex_favorites") || "[]");
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveFavorites() {
-    localStorage.setItem("animedex_favorites", JSON.stringify(state.favorites));
-    updateFavBadge();
-  }
-
-  function updateFavBadge() {
-    if (favCountBadge) {
-      favCountBadge.textContent = state.favorites.length;
-    }
-  }
-
-  function isFavorited(id, type) {
-    return state.favorites.some(f => f.id === id && f.type === type);
-  }
-
-  function toggleFavorite(item, type) {
-    const existsIndex = state.favorites.findIndex(f => f.id === item.id && f.type === type);
-    const itemName = item.name?.full || item.title?.english || item.title?.romaji || "Item";
-
-    if (existsIndex >= 0) {
-      state.favorites.splice(existsIndex, 1);
-      saveFavorites();
-      showToast(`Removed "${itemName}" from favorites.`, "fa-heart-crack");
-    } else {
-      const favObj = {
-        id: item.id,
-        type: type,
-        name: item.name,
-        title: item.title,
-        image: item.image || { large: item.coverImage?.large },
-        coverImage: item.coverImage,
-        description: item.description,
-        favourites: item.favourites,
-        averageScore: item.averageScore,
-        episodes: item.episodes,
-        genres: item.genres,
-        media: item.media
-      };
-      state.favorites.unshift(favObj);
-      saveFavorites();
-      showToast(`Saved "${itemName}" to favorites!`, "fa-heart");
-    }
-
-    // Refresh hearts on screen
-    document.querySelectorAll(`.fav-btn[data-id="${item.id}"][data-type="${type}"]`).forEach(btn => {
-      btn.classList.toggle("favorited", isFavorited(item.id, type));
-    });
-
-    if (state.currentTab === "favorites") {
-      renderFavorites();
-    }
-  }
-
-  // ---- 6. GraphQL API Fetcher ----
-  async function fetchAniList(query, variables = {}) {
-    const response = await fetch(ANILIST_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json"
-      },
-      body: JSON.stringify({ query, variables })
-    });
-
-    if (!response.ok) {
-      if (response.status === 429) {
-        throw new Error("AniList rate limit reached. Please wait a minute and try again.");
-      }
-      throw new Error(`AniList server error (${response.status}).`);
-    }
-
-    const json = await response.json();
-    if (json.errors) {
-      throw new Error(json.errors[0]?.message || "GraphQL error");
-    }
-
-    return json.data?.Page;
-  }
-
-  // ---- 7. Data Loading Logic ----
-  async function loadData(append = false) {
-    if (!append) {
-      state.page = 1;
-      state.items = [];
-      resultsEl.innerHTML = "";
-      statusEl.style.display = "block";
-      statusEl.textContent = "Summoning anime data from AniList...";
-    }
-
-    if (loadMoreWrap) loadMoreWrap.style.display = "none";
-
-    try {
-      let pageData;
-      const isSearch = state.searchQuery.trim().length > 0;
-
-      if (state.currentTab === "trending") {
-        if (isSearch) {
-          pageData = await fetchAniList(QUERIES.SEARCH_ANIME, {
-            search: state.searchQuery,
-            page: state.page
-          });
-        } else {
-          pageData = await fetchAniList(QUERIES.TRENDING_ANIME, { page: state.page });
-        }
-      } else {
-        // Characters tab
-        if (isSearch) {
-          if (state.searchType === "anime") {
-            pageData = await fetchAniList(QUERIES.SEARCH_ANIME, {
-              search: state.searchQuery,
-              page: state.page
-            });
-          } else {
-            pageData = await fetchAniList(QUERIES.SEARCH_CHARACTERS, {
-              search: state.searchQuery,
-              page: state.page
-            });
-          }
-        } else {
-          pageData = await fetchAniList(QUERIES.POPULAR_CHARACTERS, { page: state.page });
-        }
-      }
-
-      statusEl.style.display = "none";
-
-      const fetchedList = pageData.characters || pageData.media || [];
-      state.hasMore = pageData.pageInfo?.hasNextPage || false;
-
-      if (append) {
-        state.items = state.items.concat(fetchedList);
-      } else {
-        state.items = fetchedList;
-      }
-
-      applySort();
-      renderCards(state.items, append);
-
-      // Update Header Text & Badge
-      updateHeaderInfo();
-
-      if (state.hasMore && loadMoreWrap) {
-        loadMoreWrap.style.display = "flex";
-      }
-    } catch (err) {
-      console.error(err);
-      statusEl.style.display = "block";
-      statusEl.textContent = `✕ ${err.message || "Could not connect to anime database."}`;
-    }
-  }
-
-  function updateHeaderInfo() {
-    if (state.currentTab === "favorites") {
-      sectionTitle.textContent = "My Favorites & Watchlist";
-      resultsCount.textContent = `${state.favorites.length} saved`;
-      return;
-    }
-
-    const query = state.searchQuery.trim();
-    if (state.currentTab === "trending") {
-      sectionTitle.textContent = query ? `Anime Search: "${query}"` : "Trending Anime Shows";
-    } else {
-      sectionTitle.textContent = query ? `Search: "${query}"` : "Popular Anime Characters";
-    }
-
-    resultsCount.textContent = `${state.items.length} items`;
-  }
-
-  // ---- 8. Rendering Engine ----
-  function renderCards(items, append = false) {
-    if (!append) resultsEl.innerHTML = "";
-
-    if (!items || items.length === 0) {
-      resultsEl.innerHTML = `
-        <div class="empty-state">
-          <i class="fa-solid fa-ghost empty-icon"></i>
-          <h4>No results found</h4>
-          <p>Try searching with another name or explore popular characters.</p>
-        </div>`;
-      return;
-    }
-
-    const fragment = document.createDocumentFragment();
-
-    items.forEach(item => {
-      const isAnime = Boolean(item.title);
-      const type = isAnime ? "anime" : "character";
-      const id = item.id;
-
-      const title = isAnime
-        ? (item.title.english || item.title.romaji || "Unknown Title")
-        : (item.name.full || "Unknown Character");
-
-      const nativeTitle = isAnime
-        ? (item.title.native || item.title.romaji || "")
-        : (item.name.native || "");
-
-      const imgSrc = isAnime
-        ? (item.coverImage?.large || item.coverImage?.extraLarge || "")
-        : (item.image?.large || "");
-
-      const desc = cleanDescription(item.description);
-      const snippet = desc.length > 130 ? desc.substring(0, 130) + "..." : desc;
-
-      const metric = isAnime
-        ? (item.averageScore ? `★ ${item.averageScore}%` : "TV")
-        : (item.favourites ? `♥ ${Number(item.favourites).toLocaleString()}` : "Top");
-
-      const mediaBadge = !isAnime && item.media?.nodes?.[0]
-        ? `<span class="media-tag" title="Appears in ${escapeHtml(item.media.nodes[0].title.english || item.media.nodes[0].title.romaji)}"><i class="fa-solid fa-tv" style="margin-right:4px;"></i>${escapeHtml(item.media.nodes[0].title.english || item.media.nodes[0].title.romaji)}</span>`
-        : "";
-
-      const card = document.createElement("div");
-      card.className = "anime-card";
-      card.innerHTML = `
-        <div class="card-media">
-          <img src="${imgSrc}" alt="${escapeHtml(title)}" class="card-img" loading="lazy" />
-          <button type="button" class="fav-btn ${isFavorited(id, type) ? 'favorited' : ''}" 
-                  data-id="${id}" data-type="${type}" title="Toggle Favorite">
-            <i class="fa-solid fa-heart"></i>
-          </button>
-          <div class="metric-badge">${metric}</div>
-        </div>
-        <div class="card-content">
-          ${mediaBadge}
-          <div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
-          ${nativeTitle ? `<div class="card-native">${escapeHtml(nativeTitle)}</div>` : ''}
-          <p class="card-snippet">${escapeHtml(snippet)}</p>
-          <button type="button" class="btn-detail" data-id="${id}" data-type="${type}">
-            <i class="fa-solid fa-circle-info"></i> View Details
-          </button>
-        </div>`;
-
-      // Event: Favorite Heart Click
-      const favBtn = card.querySelector(".fav-btn");
-      favBtn.addEventListener("click", e => {
-        e.stopPropagation();
-        toggleFavorite(item, type);
-      });
-
-      // Event: Open Details Modal
-      const detailBtn = card.querySelector(".btn-detail");
-      detailBtn.addEventListener("click", () => openModal(item, type));
-      card.addEventListener("click", e => {
-        if (!e.target.closest(".fav-btn")) {
-          openModal(item, type);
-        }
-      });
-
-      fragment.appendChild(card);
-    });
-
-    resultsEl.appendChild(fragment);
-  }
-
-  function renderFavorites() {
-    resultsEl.innerHTML = "";
-    if (loadMoreWrap) loadMoreWrap.style.display = "none";
-    statusEl.style.display = "none";
-
-    const filterQuery = state.searchQuery.trim().toLowerCase();
-    let filtered = state.favorites;
-
-    if (filterQuery) {
-      filtered = state.favorites.filter(item => {
-        const title = (item.title?.english || item.title?.romaji || item.name?.full || "").toLowerCase();
-        return title.includes(filterQuery);
-      });
-    }
-
-    updateHeaderInfo();
-
-    if (filtered.length === 0) {
-      resultsEl.innerHTML = `
-        <div class="empty-state">
-          <i class="fa-solid fa-heart-crack empty-icon"></i>
-          <h4>No Favorites Saved Yet</h4>
-          <p>Click the heart icon on any character or anime card to build your personalized watchlist!</p>
-        </div>`;
-      return;
-    }
-
-    renderCards(filtered, false);
-  }
-
-  // ---- 9. Detail Modal ----
-  function openModal(item, type) {
-    const isAnime = type === "anime" || Boolean(item.title);
-    const title = isAnime
-      ? (item.title?.english || item.title?.romaji || "Unknown Anime")
-      : (item.name?.full || "Unknown Character");
-
-    const nativeTitle = isAnime
-      ? (item.title?.native || item.title?.romaji || "")
-      : (item.name?.native || "");
-
-    const imgSrc = isAnime
-      ? (item.coverImage?.extraLarge || item.coverImage?.large || "")
-      : (item.image?.large || "");
-
-    const desc = cleanDescription(item.description);
-
-    let badges = "";
-    if (isAnime) {
-      if (item.averageScore) badges += `<span class="modal-badge"><i class="fa-solid fa-star" style="color:#f59e0b; margin-right:4px;"></i>Score: ${item.averageScore}%</span>`;
-      if (item.episodes) badges += `<span class="modal-badge"><i class="fa-solid fa-film" style="margin-right:4px;"></i>${item.episodes} Episodes</span>`;
-      if (item.genres) {
-        item.genres.slice(0, 3).forEach(g => {
-          badges += `<span class="modal-badge">${escapeHtml(g)}</span>`;
-        });
-      }
-    } else {
-      if (item.favourites) badges += `<span class="modal-badge"><i class="fa-solid fa-heart" style="color:#ec4899; margin-right:4px;"></i>${Number(item.favourites).toLocaleString()} Favorites</span>`;
-      if (item.media?.nodes?.[0]) {
-        const mediaTitle = item.media.nodes[0].title.english || item.media.nodes[0].title.romaji;
-        badges += `<span class="modal-badge"><i class="fa-solid fa-tv" style="margin-right:4px;"></i>${escapeHtml(mediaTitle)}</span>`;
-      }
-    }
-
-    const anilistLink = item.siteUrl || (isAnime ? `https://anilist.co/anime/${item.id}` : `https://anilist.co/character/${item.id}`);
-
-    modalContent.innerHTML = `
-      <div class="modal-layout">
-        <img src="${imgSrc}" alt="${escapeHtml(title)}" class="modal-poster" />
-        <div class="modal-info">
-          <h2>${escapeHtml(title)}</h2>
-          ${nativeTitle ? `<div class="modal-native">${escapeHtml(nativeTitle)}</div>` : ''}
-          <div class="modal-badges">${badges}</div>
-          <div class="modal-desc">${escapeHtml(desc).replace(/\n/g, "<br>")}</div>
-          <div class="modal-actions">
-            <a href="${anilistLink}" target="_blank" rel="noopener noreferrer" class="modal-btn-anilist">
-              <i class="fa-solid fa-arrow-up-right-from-square"></i> View on AniList
-            </a>
-            <button type="button" class="btn-detail modal-fav-btn" style="width:auto; padding:10px 18px;">
-              <i class="fa-solid fa-heart"></i> ${isFavorited(item.id, type) ? 'In Favorites' : 'Add to Favorites'}
-            </button>
+  setStatus("");
+  grid.innerHTML = displayed
+    .map((item) => {
+      const isChar = item._kind === "character" || Boolean(item.name && !item.title);
+      return isChar ? buildCharacterCardHtml(item) : buildMediaCardHtml(item);
+    })
+    .join("");
+}
+
+// -------------------- Dossier Modals --------------------
+
+function openLightbox(url) {
+  const overlay = document.getElementById("image-lightbox");
+  const img = document.getElementById("lightbox-img");
+  if (!overlay || !img) return;
+  img.src = sanitizeHttpUrl(url);
+  overlay.style.display = "flex";
+}
+
+function closeLightbox() {
+  const overlay = document.getElementById("image-lightbox");
+  if (overlay) overlay.style.display = "none";
+}
+
+function openModalShell(html) {
+  const overlay = document.getElementById("detail-modal");
+  const content = document.getElementById("modal-content");
+  if (!overlay || !content) return;
+  content.innerHTML = html;
+  overlay.style.display = "flex";
+  document.body.style.overflow = "hidden";
+}
+
+function closeDetailModal() {
+  const overlay = document.getElementById("detail-modal");
+  if (overlay) overlay.style.display = "none";
+  document.body.style.overflow = "";
+}
+
+function renderStatsRows(stats, editable = false) {
+  const rows = [
+    { key: "strength", label: "Strength" },
+    { key: "speed", label: "Speed & Agility" },
+    { key: "intelligence", label: "Intelligence & Tactics" },
+    { key: "durability", label: "Durability" },
+    { key: "energy", label: "Energy / Abilities" }
+  ];
+
+  return rows
+    .map(
+      ({ key, label }) => `
+        <div class="stat-row">
+          <div class="stat-row-top">
+            <span>${label}</span>
+            <span id="stat-val-${key}">${stats[key]} / 100</span>
           </div>
+          <div class="stat-bar-track">
+            <div class="stat-bar-fill" id="stat-bar-${key}" style="width:${stats[key]}%;"></div>
+          </div>
+          ${editable ? `<input type="range" class="stat-slider" data-stat-key="${key}" min="10" max="100" value="${stats[key]}" aria-label="Adjust ${label}" />` : ""}
         </div>
-      </div>`;
+      `
+    )
+    .join("");
+}
 
-    const modalFavBtn = modalContent.querySelector(".modal-fav-btn");
+function renderCharacterDossierModal(character, jikanExtras = null) {
+  const intel = parseCharacterIntel(character, jikanExtras?.about || "");
+  const customStore = loadCustomStats();
+  let combatProfile = deriveCombatProfile(character, intel, customStore);
+  const abilities = extractAbilitiesList(intel, character);
+  const favActive = isFavorited("character", character.id);
+
+  const mainImage = sanitizeHttpUrl(character.image?.large || character.image?.medium || "");
+  const galleryImages = Array.from(
+    new Set([mainImage, ...(jikanExtras?.pictures || [])].filter((u) => u && u !== "#"))
+  );
+
+  const aliases = Array.from(
+    new Set([...(character.name?.alternative || []), ...(jikanExtras?.nicknames || [])].filter(Boolean))
+  );
+
+  const infoEntries = [
+    { label: "Age", value: intel.info.age || "Unknown" },
+    { label: "Gender", value: intel.info.gender || "Unknown" },
+    { label: "Height", value: intel.info.height || "Not listed" },
+    { label: "Weight", value: intel.info.weight || "Not listed" },
+    { label: "Birthday", value: intel.info.birthday || "Unknown" },
+    { label: "Blood Type", value: intel.info.bloodType || "Unknown" },
+    { label: "Origin / Species", value: intel.info.origin || "Not listed" },
+    { label: "Occupation", value: intel.info.occupation || "Not listed" },
+    { label: "Affiliation", value: intel.info.affiliation || "Not listed" }
+  ];
+
+  const mediaEdges = character.media?.edges || [];
+  const mediaHtml = mediaEdges.length
+    ? mediaEdges
+        .map((edge) => {
+          const m = edge.node;
+          if (!m) return "";
+          const mTitle = escapeHtml(getMediaTitle(m));
+          const mCover = escapeHtml(sanitizeHttpUrl(m.coverImage?.medium || m.coverImage?.large || ""));
+          const format = escapeHtml(m.format || m.type || "");
+          const role = escapeHtml(edge.characterRole || "");
+          const year = m.startDate?.year ? ` • ${m.startDate.year}` : "";
+          return `
+            <button type="button" class="media-chip-card open-media-from-modal" data-media-id="${m.id}">
+              <img src="${mCover}" alt="${mTitle}" />
+              <div class="media-chip-info">
+                <div class="media-chip-title">${mTitle}</div>
+                <div class="media-chip-meta">${format}${year} ${role ? `• ${role}` : ""}</div>
+              </div>
+            </button>
+          `;
+        })
+        .join("")
+    : '<p class="stat-note">No anime or manga appearances returned.</p>';
+
+  const voiceMap = new Map();
+  mediaEdges.forEach((edge) => {
+    (edge.voiceActors || []).forEach((va) => {
+      if (va && !voiceMap.has(va.id)) {
+        voiceMap.set(va.id, va);
+      }
+    });
+  });
+  const voiceActors = Array.from(voiceMap.values()).slice(0, 6);
+  const voiceHtml = voiceActors.length
+    ? voiceActors
+        .map((va) => {
+          const vaName = escapeHtml(va.name?.full || "Unknown");
+          const vaImg = escapeHtml(sanitizeHttpUrl(va.image?.medium || ""));
+          const vaLang = escapeHtml(va.languageV2 || "Japanese");
+          const vaUrl = escapeHtml(sanitizeHttpUrl(va.siteUrl || "#"));
+          return `
+            <a class="media-chip-card" href="${vaUrl}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+              <img src="${vaImg}" alt="${vaName}" />
+              <div class="media-chip-info">
+                <div class="media-chip-title">${vaName}</div>
+                <div class="media-chip-meta">${vaLang} VA</div>
+              </div>
+            </a>
+          `;
+        })
+        .join("")
+    : "";
+
+  const galleryHtml = galleryImages.length > 1
+    ? `
+      <div class="gallery-strip" id="dossier-gallery">
+        ${galleryImages
+          .map(
+            (url, idx) => `
+              <button type="button" class="gallery-thumb ${idx === 0 ? "active" : ""}" data-img="${escapeHtml(url)}" aria-label="View artwork ${idx + 1}">
+                <img src="${escapeHtml(url)}" alt="Artwork ${idx + 1}" />
+              </button>
+            `
+          )
+          .join("")}
+      </div>
+    `
+    : `<span class="stat-note" id="gallery-loading-note">${jikanExtras ? "" : "Checking MAL for extra images..."}</span>`;
+
+  openModalShell(`
+    <div class="dossier-hero">
+      <div class="dossier-media-col">
+        <img id="dossier-main-img" class="dossier-portrait" src="${escapeHtml(mainImage)}" alt="${escapeHtml(character.name?.full || "")}" title="Click to enlarge" />
+        ${galleryHtml}
+      </div>
+      <div class="dossier-header">
+        <h2 id="modal-title">${escapeHtml(character.name?.full || "Unknown Character")}</h2>
+        ${character.name?.native ? `<div class="dossier-native">${escapeHtml(character.name.native)}</div>` : ""}
+        ${aliases.length ? `<div class="dossier-aliases"><strong>Also known as:</strong> ${escapeHtml(aliases.join(", "))}</div>` : ""}
+
+        <div class="dossier-badges">
+          <span class="dossier-badge pink"><i class="fa-solid fa-heart" aria-hidden="true"></i> ${Number(character.favourites || 0).toLocaleString()} Favorites</span>
+          ${intel.info.rank ? `<span class="dossier-badge amber"><i class="fa-solid fa-crown" aria-hidden="true"></i> ${escapeHtml(intel.info.rank)}</span>` : ""}
+          ${intel.info.bounty ? `<span class="dossier-badge cyan"><i class="fa-solid fa-coins" aria-hidden="true"></i> Bounty: ${escapeHtml(intel.info.bounty)}</span>` : ""}
+        </div>
+
+        <div class="dossier-actions">
+          <a href="${escapeHtml(sanitizeHttpUrl(character.siteUrl || "#"))}" target="_blank" rel="noopener noreferrer" class="btn-modal-primary">
+            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> View on AniList
+          </a>
+          <button type="button" id="modal-fav-btn" class="btn-modal-secondary ${favActive ? "active" : ""}">
+            <i class="fa-solid fa-heart" aria-hidden="true"></i> ${favActive ? "Favorited" : "Add to Favorites"}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <section class="dossier-section">
+      <h3 class="dossier-section-title"><span><i class="fa-solid fa-address-card" aria-hidden="true"></i> Personal Information</span></h3>
+      <div class="info-grid">
+        ${infoEntries
+          .map(
+            (entry) => `
+              <div class="info-tile">
+                <span class="info-tile-label">${escapeHtml(entry.label)}</span>
+                <span class="info-tile-value">${escapeHtml(entry.value)}</span>
+              </div>
+            `
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="dossier-section">
+      <div class="dossier-section-title">
+        <span><i class="fa-solid fa-bolt" aria-hidden="true"></i> Strength, Abilities &amp; Combat Profile</span>
+        <button type="button" id="toggle-edit-stats" class="btn-autofill" style="padding:5px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.4);background:rgba(56,189,248,0.14);color:#e0f2fe;cursor:pointer;font-size:0.78rem;">
+          Customize Stats
+        </button>
+      </div>
+      ${abilities.length ? `<div class="abilities-tags">${abilities.map((a) => `<span class="ability-chip">${escapeHtml(a)}</span>`).join("")}</div>` : ""}
+      <div class="stats-grid" id="combat-stats-grid">${renderStatsRows(combatProfile, false)}</div>
+      <p class="stat-note" id="combat-stats-note">
+        ${combatProfile.isCustom ? "Showing your saved custom combat ratings." : "Auto-estimated from character bio, rank, and series genres (click Customize Stats to set exact ratings)."}
+      </p>
+    </section>
+
+    <section class="dossier-section">
+      <h3 class="dossier-section-title"><span><i class="fa-solid fa-scroll" aria-hidden="true"></i> Biography &amp; Lore</span></h3>
+      <div class="bio-text">${formatBioHtml(intel.narrativeRaw)}</div>
+    </section>
+
+    <section class="dossier-section">
+      <h3 class="dossier-section-title"><span><i class="fa-solid fa-film" aria-hidden="true"></i> Anime &amp; Manga Appearances</span></h3>
+      <div class="media-list">${mediaHtml}</div>
+    </section>
+
+    ${
+      voiceHtml
+        ? `
+      <section class="dossier-section">
+        <h3 class="dossier-section-title"><span><i class="fa-solid fa-microphone-lines" aria-hidden="true"></i> Voice Actors</span></h3>
+        <div class="media-list">${voiceHtml}</div>
+      </section>
+    `
+        : ""
+    }
+  `);
+
+  // Wire gallery switching & zoom
+  const mainImgEl = document.getElementById("dossier-main-img");
+  if (mainImgEl) {
+    mainImgEl.addEventListener("click", () => openLightbox(mainImgEl.src));
+  }
+  document.querySelectorAll("#dossier-gallery .gallery-thumb").forEach((thumb) => {
+    thumb.addEventListener("click", () => {
+      const nextUrl = thumb.getAttribute("data-img");
+      if (mainImgEl && nextUrl) mainImgEl.src = nextUrl;
+      document.querySelectorAll("#dossier-gallery .gallery-thumb").forEach((t) => t.classList.remove("active"));
+      thumb.classList.add("active");
+    });
+  });
+
+  // Wire spoilers
+  document.querySelectorAll(".spoiler-tag").forEach((el) => {
+    const reveal = () => el.classList.toggle("revealed");
+    el.addEventListener("click", reveal);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        reveal();
+      }
+    });
+  });
+
+  // Wire modal favorite button
+  const modalFavBtn = document.getElementById("modal-fav-btn");
+  if (modalFavBtn) {
     modalFavBtn.addEventListener("click", () => {
-      toggleFavorite(item, type);
-      modalFavBtn.innerHTML = `<i class="fa-solid fa-heart"></i> ${isFavorited(item.id, type) ? 'In Favorites' : 'Add to Favorites'}`;
-    });
-
-    modal.style.display = "flex";
-  }
-
-  function closeModal() {
-    if (modal) modal.style.display = "none";
-  }
-
-  if (modalCloseBtn) modalCloseBtn.addEventListener("click", closeModal);
-  if (modal) {
-    modal.addEventListener("click", e => {
-      if (e.target === modal) closeModal();
-    });
-  }
-  document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && modal && modal.style.display === "flex") {
-      closeModal();
-    }
-  });
-
-  // ---- 10. Search & Filter Handlers ----
-  if (form) {
-    form.addEventListener("submit", function (e) {
-      e.preventDefault();
-      executeSearch();
+      toggleFavoriteItem("character", character);
+      const active = isFavorited("character", character.id);
+      modalFavBtn.classList.toggle("active", active);
+      modalFavBtn.innerHTML = `<i class="fa-solid fa-heart" aria-hidden="true"></i> ${active ? "Favorited" : "Add to Favorites"}`;
     });
   }
 
-  function executeSearch() {
-    state.searchQuery = input.value.trim();
-    state.searchType = typeSelect ? typeSelect.value : "characters";
+  // Wire custom stat editor
+  let isEditingStats = false;
+  const toggleStatsBtn = document.getElementById("toggle-edit-stats");
+  const statsGrid = document.getElementById("combat-stats-grid");
+  const statsNote = document.getElementById("combat-stats-note");
 
-    if (clearBtn) {
-      clearBtn.style.display = state.searchQuery ? "block" : "none";
-    }
+  if (toggleStatsBtn && statsGrid) {
+    toggleStatsBtn.addEventListener("click", () => {
+      isEditingStats = !isEditingStats;
+      toggleStatsBtn.textContent = isEditingStats ? "Save Stats" : "Customize Stats";
+      statsGrid.innerHTML = renderStatsRows(combatProfile, isEditingStats);
 
-    if (state.currentTab === "favorites") {
-      renderFavorites();
-    } else {
-      loadData(false);
-    }
-  }
-
-  if (clearBtn) {
-    clearBtn.addEventListener("click", () => {
-      input.value = "";
-      clearBtn.style.display = "none";
-      state.searchQuery = "";
-      if (state.currentTab === "favorites") {
-        renderFavorites();
+      if (isEditingStats) {
+        statsGrid.querySelectorAll(".stat-slider").forEach((slider) => {
+          slider.addEventListener("input", () => {
+            const key = slider.getAttribute("data-stat-key");
+            const val = Number(slider.value);
+            combatProfile[key] = val;
+            const valLabel = document.getElementById(`stat-val-${key}`);
+            const bar = document.getElementById(`stat-bar-${key}`);
+            if (valLabel) valLabel.textContent = `${val} / 100`;
+            if (bar) bar.style.width = `${val}%`;
+          });
+        });
       } else {
-        loadData(false);
+        combatProfile.isCustom = true;
+        saveCustomStats(character.id, combatProfile);
+        if (statsNote) statsNote.textContent = "Saved your custom combat ratings locally.";
+        showToast("Custom stats saved!");
       }
     });
   }
 
-  // Quick tag recommendation chips
-  document.querySelectorAll(".tag-btn").forEach(btn => {
-    btn.addEventListener("click", function () {
-      const query = this.getAttribute("data-query");
-      input.value = query;
-      if (clearBtn) clearBtn.style.display = "block";
-      if (typeSelect) typeSelect.value = "characters";
-      executeSearch();
+  // Wire cross-navigation to Anime/Manga modal
+  document.querySelectorAll(".open-media-from-modal").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mediaId = Number(btn.getAttribute("data-media-id"));
+      if (mediaId) await openMediaDetail(mediaId);
+    });
+  });
+}
+
+function renderMediaDossierModal(media) {
+  const title = escapeHtml(getMediaTitle(media));
+  const nativeTitle = escapeHtml(media.title?.native || "");
+  const cover = escapeHtml(sanitizeHttpUrl(media.coverImage?.extraLarge || media.coverImage?.large || ""));
+  const favActive = isFavorited("media", media.id);
+  const studios = (media.studios?.nodes || []).map((s) => s.name).filter(Boolean).join(", ") || "N/A";
+  const countLabel = media.type === "MANGA"
+    ? `${media.chapters || "?"} Chapters / ${media.volumes || "?"} Vols`
+    : `${media.episodes || "?"} Episodes`;
+
+  const infoEntries = [
+    { label: "Type", value: media.type || "ANIME" },
+    { label: "Format", value: media.format || "N/A" },
+    { label: "Status", value: media.status || "Unknown" },
+    { label: "Length", value: countLabel },
+    { label: "Year", value: media.startDate?.year ? String(media.startDate.year) : "TBA" },
+    { label: "Studio", value: studios }
+  ];
+
+  const charsHtml = (media.characters?.edges || [])
+    .map((edge) => {
+      const c = edge.node;
+      if (!c) return "";
+      const cName = escapeHtml(c.name?.full || "Unknown");
+      const cImg = escapeHtml(sanitizeHttpUrl(c.image?.medium || c.image?.large || ""));
+      return `
+        <button type="button" class="media-chip-card open-char-from-modal" data-char-id="${c.id}">
+          <img src="${cImg}" alt="${cName}" />
+          <div class="media-chip-info">
+            <div class="media-chip-title">${cName}</div>
+            <div class="media-chip-meta">${escapeHtml(edge.role || "CHARACTER")}</div>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+
+  openModalShell(`
+    <div class="dossier-hero">
+      <div class="dossier-media-col">
+        <img class="dossier-portrait" src="${cover}" alt="${title}" />
+      </div>
+      <div class="dossier-header">
+        <h2 id="modal-title">${title}</h2>
+        ${nativeTitle ? `<div class="dossier-native">${nativeTitle}</div>` : ""}
+        <div class="dossier-badges">
+          <span class="dossier-badge amber"><i class="fa-solid fa-star" aria-hidden="true"></i> ${media.averageScore ? `${media.averageScore}% Score` : "Unrated"}</span>
+          <span class="dossier-badge pink"><i class="fa-solid fa-heart" aria-hidden="true"></i> ${Number(media.favourites || 0).toLocaleString()} Favorites</span>
+        </div>
+        <div class="abilities-tags">
+          ${(media.genres || []).map((g) => `<span class="ability-chip">${escapeHtml(g)}</span>`).join("")}
+        </div>
+        <div class="dossier-actions">
+          <a href="${escapeHtml(sanitizeHttpUrl(media.siteUrl || "#"))}" target="_blank" rel="noopener noreferrer" class="btn-modal-primary">
+            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> View on AniList
+          </a>
+          <button type="button" id="modal-fav-btn" class="btn-modal-secondary ${favActive ? "active" : ""}">
+            <i class="fa-solid fa-heart" aria-hidden="true"></i> ${favActive ? "Favorited" : "Add to Favorites"}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <section class="dossier-section">
+      <h3 class="dossier-section-title"><span><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Series Overview</span></h3>
+      <div class="info-grid">
+        ${infoEntries
+          .map(
+            (e) => `
+              <div class="info-tile">
+                <span class="info-tile-label">${escapeHtml(e.label)}</span>
+                <span class="info-tile-value">${escapeHtml(e.value)}</span>
+              </div>
+            `
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="dossier-section">
+      <h3 class="dossier-section-title"><span><i class="fa-solid fa-align-left" aria-hidden="true"></i> Synopsis</span></h3>
+      <div class="bio-text">${formatBioHtml(normalizeText(media.description || "No synopsis available."))}</div>
+    </section>
+
+    ${
+      charsHtml
+        ? `
+      <section class="dossier-section">
+        <h3 class="dossier-section-title"><span><i class="fa-solid fa-users" aria-hidden="true"></i> Characters (Click to View Dossier)</span></h3>
+        <div class="media-list">${charsHtml}</div>
+      </section>
+    `
+        : ""
+    }
+  `);
+
+  const modalFavBtn = document.getElementById("modal-fav-btn");
+  if (modalFavBtn) {
+    modalFavBtn.addEventListener("click", () => {
+      toggleFavoriteItem("media", media);
+      const active = isFavorited("media", media.id);
+      modalFavBtn.classList.toggle("active", active);
+      modalFavBtn.innerHTML = `<i class="fa-solid fa-heart" aria-hidden="true"></i> ${active ? "Favorited" : "Add to Favorites"}`;
+    });
+  }
+
+  document.querySelectorAll(".open-char-from-modal").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const charId = Number(btn.getAttribute("data-char-id"));
+      if (charId) await openCharacterDetail(charId);
+    });
+  });
+}
+
+async function openCharacterDetail(charId) {
+  let char = state.items.find((c) => Number(c.id) === Number(charId)) ||
+    state.favorites.find((c) => c._kind === "character" && Number(c.id) === Number(charId)) ||
+    state.characterCache.get(Number(charId));
+
+  if (!char || !char.media) {
+    openModalShell('<p style="padding:40px;text-align:center;color:#94a3b8;">Loading character dossier...</p>');
+    try {
+      char = await fetchCharacterById(charId);
+    } catch (err) {
+      openModalShell(`<p style="padding:30px;color:#fecdd3;">Failed to load character details: ${escapeHtml(err.message)}</p>`);
+      return;
+    }
+  }
+
+  if (!char) return;
+  state.characterCache.set(Number(char.id), char);
+
+  // Render immediately from AniList, then enrich seamlessly with Jikan pictures/about
+  renderCharacterDossierModal(char, null);
+  const jikanExtras = await fetchJikanCharacterExtras(char.name?.full);
+  const modalVisible = document.getElementById("detail-modal")?.style.display !== "none";
+  const currentTitle = document.getElementById("modal-title")?.textContent;
+  if (modalVisible && currentTitle === (char.name?.full || "Unknown Character")) {
+    if (jikanExtras) {
+      renderCharacterDossierModal(char, jikanExtras);
+    } else {
+      const noteEl = document.getElementById("gallery-loading-note");
+      if (noteEl) noteEl.remove();
+    }
+  }
+}
+
+async function openMediaDetail(mediaId) {
+  openModalShell('<p style="padding:40px;text-align:center;color:#94a3b8;">Loading series details...</p>');
+  try {
+    const media = await fetchMediaById(mediaId);
+    if (media) renderMediaDossierModal(media);
+  } catch (err) {
+    openModalShell(`<p style="padding:30px;color:#fecdd3;">Failed to load series details: ${escapeHtml(err.message)}</p>`);
+  }
+}
+
+// -------------------- Data Loading & Autocomplete --------------------
+
+async function loadViewData(append = false) {
+  if (state.isLoading) return;
+  const mode = getEffectiveViewMode();
+  updateFilterDropdownOptions(mode);
+
+  if (mode === "favorites") {
+    document.getElementById("section-title").textContent = "Your Saved Favorites";
+    renderResults();
+    return;
+  }
+
+  state.isLoading = true;
+  if (!append) {
+    state.page = 1;
+    renderSkeletons(8);
+  }
+
+  const refreshBtn = document.getElementById("refresh-btn");
+  if (refreshBtn) refreshBtn.classList.add("spinning");
+
+  const titleEl = document.getElementById("section-title");
+  try {
+    let result = { items: [], hasNextPage: false };
+
+    if (mode === "search-characters") {
+      if (titleEl) titleEl.textContent = `Character Search: "${state.query}"`;
+      result = await searchCharactersApi(state.query, state.page, 12);
+    } else if (mode === "search-media") {
+      const type = state.searchType === "manga" ? "MANGA" : "ANIME";
+      if (titleEl) titleEl.textContent = `${type === "MANGA" ? "Manga" : "Anime"} Search: "${state.query}"`;
+      result = await searchMediaApi(type, state.query, state.page, 12);
+    } else if (mode === "trending") {
+      if (titleEl) titleEl.textContent = "Trending Anime";
+      result = await searchMediaApi("ANIME", "", state.page, 12);
+    } else if (mode === "manga") {
+      if (titleEl) titleEl.textContent = "Trending Manga & Light Novels";
+      result = await searchMediaApi("MANGA", "", state.page, 12);
+    } else {
+      if (titleEl) titleEl.textContent = "Popular Anime & Manga Characters";
+      result = await searchCharactersApi("", state.page, 12);
+    }
+
+    result.items.forEach((item) => {
+      if (item.name && !item.title) state.characterCache.set(Number(item.id), item);
+      else state.mediaCache.set(Number(item.id), item);
+    });
+
+    state.items = append ? [...state.items, ...result.items] : result.items;
+    state.hasNextPage = result.hasNextPage;
+    renderResults();
+  } catch (err) {
+    setStatus(`Unable to fetch data from AniList: ${err.message}. Check your internet connection and click Refresh.`, true);
+    if (!append) {
+      document.getElementById("results").innerHTML = "";
+    }
+  } finally {
+    state.isLoading = false;
+    if (refreshBtn) refreshBtn.classList.remove("spinning");
+  }
+}
+
+async function fetchAutocompleteSuggestions(query) {
+  const box = document.getElementById("search-suggestions");
+  if (!box) return;
+  if (!query || query.trim().length < 2) {
+    box.style.display = "none";
+    box.innerHTML = "";
+    return;
+  }
+
+  try {
+    if (state.searchType === "characters") {
+      const res = await searchCharactersApi(query.trim(), 1, 5);
+      if (!res.items.length) {
+        box.style.display = "none";
+        return;
+      }
+      box.innerHTML = res.items
+        .map((c) => {
+          const primary = getPrimaryMedia(c);
+          const intel = parseCharacterIntel(c);
+          const sub = [primary?.title, intel.info.age ? `Age ${intel.info.age}` : "", intel.info.height]
+            .filter(Boolean)
+            .join(" • ");
+          return `
+            <button type="button" class="suggestion-item" data-kind="character" data-id="${c.id}">
+              <img src="${escapeHtml(sanitizeHttpUrl(c.image?.medium || c.image?.large || ""))}" alt="" />
+              <div class="suggestion-meta">
+                <span class="suggestion-title">${escapeHtml(c.name?.full || "")}</span>
+                <span class="suggestion-sub">${escapeHtml(sub || "Character")}</span>
+              </div>
+            </button>
+          `;
+        })
+        .join("");
+      box.style.display = "block";
+    } else {
+      const type = state.searchType === "manga" ? "MANGA" : "ANIME";
+      const res = await searchMediaApi(type, query.trim(), 1, 5);
+      if (!res.items.length) {
+        box.style.display = "none";
+        return;
+      }
+      box.innerHTML = res.items
+        .map((m) => `
+          <button type="button" class="suggestion-item" data-kind="media" data-id="${m.id}">
+            <img src="${escapeHtml(sanitizeHttpUrl(m.coverImage?.medium || m.coverImage?.large || ""))}" alt="" />
+            <div class="suggestion-meta">
+              <span class="suggestion-title">${escapeHtml(getMediaTitle(m))}</span>
+              <span class="suggestion-sub">${escapeHtml(m.format || m.type)} ${m.startDate?.year ? `• ${m.startDate.year}` : ""}</span>
+            </div>
+          </button>
+        `)
+        .join("");
+      box.style.display = "block";
+    }
+  } catch (_) {
+    box.style.display = "none";
+  }
+}
+
+// -------------------- Initialization --------------------
+
+function initUserMenu() {
+  const session = loadSession();
+  const avatarEl = document.getElementById("user-avatar");
+  const nameEl = document.getElementById("user-name");
+  const roleEl = document.getElementById("user-role");
+  const logoutBtn = document.getElementById("logout-btn");
+  const authLabel = document.getElementById("auth-action-label");
+
+  if (avatarEl) avatarEl.textContent = session.name.trim().charAt(0).toUpperCase() || "G";
+  if (nameEl) nameEl.textContent = session.name;
+  if (roleEl) roleEl.textContent = session.role || "Explorer";
+  if (authLabel) authLabel.textContent = session.isGuest ? "Sign In" : "Logout";
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", () => {
+      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
+      window.location.href = "Login.html";
+    });
+  }
+}
+
+function initDashboard() {
+  initUserMenu();
+  state.favorites = loadFavorites();
+  updateFavoritesCount();
+
+  const searchForm = document.getElementById("search-form");
+  const searchInput = document.getElementById("search-input");
+  const searchTypeSelect = document.getElementById("search-type");
+  const clearBtn = document.getElementById("clear-search-btn");
+  const suggestionsBox = document.getElementById("search-suggestions");
+
+  if (searchTypeSelect) {
+    searchTypeSelect.addEventListener("change", () => {
+      state.searchType = searchTypeSelect.value;
+      if (state.query) loadViewData(false);
+    });
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      const val = searchInput.value;
+      if (clearBtn) clearBtn.style.display = val ? "grid" : "none";
+      clearTimeout(state.debounceTimer);
+      state.debounceTimer = setTimeout(() => fetchAutocompleteSuggestions(val), 280);
+    });
+  }
+
+  if (clearBtn && searchInput) {
+    clearBtn.addEventListener("click", () => {
+      searchInput.value = "";
+      state.query = "";
+      clearBtn.style.display = "none";
+      if (suggestionsBox) suggestionsBox.style.display = "none";
+      loadViewData(false);
+    });
+  }
+
+  if (suggestionsBox) {
+    suggestionsBox.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".suggestion-item");
+      if (!btn) return;
+      suggestionsBox.style.display = "none";
+      const kind = btn.getAttribute("data-kind");
+      const id = Number(btn.getAttribute("data-id"));
+      if (kind === "character") await openCharacterDetail(id);
+      else await openMediaDetail(id);
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".search-input-wrap")) {
+        suggestionsBox.style.display = "none";
+      }
+    });
+  }
+
+  if (searchForm && searchInput) {
+    searchForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (suggestionsBox) suggestionsBox.style.display = "none";
+      state.query = searchInput.value.trim();
+      state.activeTab = state.searchType === "characters" ? "characters" : (state.searchType === "manga" ? "manga" : "trending");
+      document.querySelectorAll(".tab-btn").forEach((t) => {
+        t.classList.toggle("active", t.getAttribute("data-tab") === state.activeTab);
+      });
+      loadViewData(false);
+    });
+  }
+
+  // Quick search tags
+  document.querySelectorAll(".tag-btn").forEach((tag) => {
+    tag.addEventListener("click", () => {
+      const q = tag.getAttribute("data-query") || "";
+      if (searchInput) searchInput.value = q;
+      if (clearBtn) clearBtn.style.display = "grid";
+      if (searchTypeSelect) searchTypeSelect.value = "characters";
+      state.searchType = "characters";
+      state.query = q;
+      state.activeTab = "characters";
+      document.querySelectorAll(".tab-btn").forEach((t) => {
+        t.classList.toggle("active", t.getAttribute("data-tab") === "characters");
+      });
+      loadViewData(false);
     });
   });
 
-  // Refresh Button Handler
-  const refreshBtn = document.getElementById("refresh-btn");
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", async function () {
-      const icon = this.querySelector("i");
-      if (icon) icon.classList.add("spin-anim");
-      this.disabled = true;
-
-      showToast("Refreshing anime data...", "fa-arrows-rotate");
-
-      try {
-        if (state.currentTab === "favorites") {
-          state.favorites = loadFavorites();
-          renderFavorites();
-        } else {
-          await loadData(false);
-        }
-        showToast("Content refreshed successfully!", "fa-circle-check");
-      } catch (err) {
-        showToast("Could not refresh data.", "fa-circle-exclamation");
-      } finally {
-        setTimeout(() => {
-          if (icon) icon.classList.remove("spin-anim");
-          refreshBtn.disabled = false;
-        }, 500);
+  // Top nav tabs
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.getAttribute("data-tab");
+      if (!tab) return;
+      state.activeTab = tab;
+      if (tab !== "favorites") {
+        state.query = "";
+        if (searchInput) searchInput.value = "";
+        if (clearBtn) clearBtn.style.display = "none";
       }
+      document.querySelectorAll(".tab-btn").forEach((t) => t.classList.remove("active"));
+      btn.classList.add("active");
+      loadViewData(false);
+    });
+  });
+
+  // Filter, sort, refresh, load more
+  const filterSelect = document.getElementById("filter-select");
+  if (filterSelect) {
+    filterSelect.addEventListener("change", () => {
+      state.filter = filterSelect.value;
+      renderResults();
     });
   }
 
-  // Sort dropdown
+  const sortSelect = document.getElementById("sort-select");
   if (sortSelect) {
     sortSelect.addEventListener("change", () => {
-      applySort();
-      renderCards(state.items, false);
+      state.sort = sortSelect.value;
+      renderResults();
     });
   }
 
-  function applySort() {
-    const sortVal = sortSelect ? sortSelect.value : "popular";
-    if (sortVal === "name") {
-      state.items.sort((a, b) => {
-        const titleA = a.name?.full || a.title?.english || a.title?.romaji || "";
-        const titleB = b.name?.full || b.title?.english || b.title?.romaji || "";
-        return titleA.localeCompare(titleB);
-      });
-    } else {
-      state.items.sort((a, b) => {
-        const valA = a.favourites || a.averageScore || 0;
-        const valB = b.favourites || b.averageScore || 0;
-        return valB - valA;
-      });
-    }
+  const refreshBtn = document.getElementById("refresh-btn");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", () => loadViewData(false));
   }
 
-  // Load More Pagination
+  const loadMoreBtn = document.getElementById("load-more-btn");
   if (loadMoreBtn) {
     loadMoreBtn.addEventListener("click", () => {
-      state.page += 1;
-      loadData(true);
+      if (state.hasNextPage && !state.isLoading) {
+        state.page += 1;
+        loadViewData(true);
+      }
     });
   }
 
-  // Tab Switching
-  document.querySelectorAll(".tab-btn").forEach(btn => {
-    btn.addEventListener("click", function () {
-      const targetTab = this.getAttribute("data-tab");
-      if (state.currentTab === targetTab) return;
+  // Event delegation on cards grid
+  const resultsGrid = document.getElementById("results");
+  if (resultsGrid) {
+    resultsGrid.addEventListener("click", async (e) => {
+      const favBtn = e.target.closest(".card-fav-btn");
+      if (favBtn) {
+        e.stopPropagation();
+        const kind = favBtn.getAttribute("data-kind");
+        const id = Number(favBtn.getAttribute("data-id"));
+        const item = state.items.find((x) => Number(x.id) === id) ||
+          state.favorites.find((x) => x._kind === kind && Number(x.id) === id);
+        if (item) toggleFavoriteItem(kind, item);
+        return;
+      }
 
-      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-      this.classList.add("active");
-
-      state.currentTab = targetTab;
-      state.page = 1;
-
-      if (targetTab === "favorites") {
-        renderFavorites();
-      } else {
-        loadData(false);
+      const detailTrigger = e.target.closest(".open-detail-trigger");
+      if (detailTrigger) {
+        const kind = detailTrigger.getAttribute("data-kind");
+        const id = Number(detailTrigger.getAttribute("data-id"));
+        if (kind === "character") await openCharacterDetail(id);
+        else await openMediaDetail(id);
       }
     });
+  }
+
+  // Modal & Lightbox close handlers
+  const modalOverlay = document.getElementById("detail-modal");
+  const modalCloseBtn = document.getElementById("modal-close-btn");
+  if (modalCloseBtn) modalCloseBtn.addEventListener("click", closeDetailModal);
+  if (modalOverlay) {
+    modalOverlay.addEventListener("click", (e) => {
+      if (e.target === modalOverlay) closeDetailModal();
+    });
+  }
+
+  const lightboxOverlay = document.getElementById("image-lightbox");
+  const lightboxCloseBtn = document.getElementById("lightbox-close-btn");
+  if (lightboxCloseBtn) lightboxCloseBtn.addEventListener("click", closeLightbox);
+  if (lightboxOverlay) {
+    lightboxOverlay.addEventListener("click", (e) => {
+      if (e.target === lightboxOverlay) closeLightbox();
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (lightboxOverlay && lightboxOverlay.style.display !== "none") {
+        closeLightbox();
+      } else {
+        closeDetailModal();
+      }
+    }
   });
 
-  // ---- 11. Initial Application Boot ----
-  updateFavBadge();
-  loadData(false);
+  loadViewData(false);
+}
 
-})();
+if (typeof document !== "undefined") {
+  document.addEventListener("DOMContentLoaded", initDashboard);
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    escapeHtml,
+    sanitizeHttpUrl,
+    formatDateOfBirth,
+    stripMarkdownForPreview,
+    parseCharacterIntel,
+    formatBioHtml,
+    extractAbilitiesList,
+    deriveCombatProfile,
+    filterAndSortItems,
+    getMediaTitle
+  };
+}
