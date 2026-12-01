@@ -251,6 +251,19 @@ function getSupabaseConfig(storage = localStorage) {
   return { url, anonKey, configured };
 }
 
+function buildSupabaseHeaders(cfg, accessToken = null) {
+  const headers = {
+    "Content-Type": "application/json",
+    apikey: cfg.anonKey
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  } else if (cfg.anonKey && cfg.anonKey.startsWith("eyJ")) {
+    headers.Authorization = `Bearer ${cfg.anonKey}`;
+  }
+  return headers;
+}
+
 async function supabaseAuthRequest(cfg, endpointPath, body = {}, accessToken = null) {
   if (!cfg || !cfg.configured) {
     throw new Error("Supabase Auth is not configured yet. Add your Supabase URL & Anon Key in config.js or Setup.");
@@ -258,11 +271,7 @@ async function supabaseAuthRequest(cfg, endpointPath, body = {}, accessToken = n
 
   const response = await fetch(`${cfg.url}/auth/v1${endpointPath}`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      apikey: cfg.anonKey,
-      Authorization: `Bearer ${accessToken || cfg.anonKey}`
-    },
+    headers: buildSupabaseHeaders(cfg, accessToken),
     body: JSON.stringify(body)
   });
 
@@ -905,6 +914,7 @@ if (typeof module !== "undefined" && module.exports) {
     recordFailedLoginAttempt,
     clearLoginGuard,
     ensureStoredUsers,
-    getSupabaseConfig
+    getSupabaseConfig,
+    buildSupabaseHeaders
   };
 }
