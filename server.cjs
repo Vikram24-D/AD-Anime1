@@ -19,7 +19,7 @@ const MIME_TYPES = {
 
 const server = http.createServer((req, res) => {
   const cleanUrl = (req.url || "/").split("?")[0];
-  const relative = cleanUrl === "/" ? "Login.html" : decodeURIComponent(cleanUrl.replace(/^\/+/, ""));
+  const relative = cleanUrl === "/" ? "AD-Anime.html" : decodeURIComponent(cleanUrl.replace(/^\/+/, ""));
   const resolved = path.resolve(ROOT, relative);
 
   if (!resolved.startsWith(ROOT)) {
@@ -41,5 +41,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`AnimeDex preview server listening at http://127.0.0.1:${PORT}/Login.html`);
+  console.log(`AnimeDex preview server listening at http://127.0.0.1:${PORT}/AD-Anime.html`);
 });

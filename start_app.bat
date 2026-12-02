@@ -1,7 +1,7 @@
 @echo off
 title AnimeDex Local Server
-echo Starting AnimeDex on http://localhost:8888/Login.html ...
-start "" http://localhost:8888/Login.html
+echo Starting AnimeDex on http://localhost:8888/AD-Anime.html ...
+start "" http://localhost:8888/AD-Anime.html
 where python >nul 2>nul
 if %errorlevel%==0 (
   python -m http.server 8888

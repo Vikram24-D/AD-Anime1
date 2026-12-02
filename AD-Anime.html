@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self' https://*.supabase.co https://graphql.anilist.co https://api.jikan.moe; object-src 'none'; base-uri 'self'; form-action 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self' https://graphql.anilist.co https://api.jikan.moe; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <title>AnimeDex — Explore Anime, Manga &amp; Characters</title>
   <link rel="stylesheet" href="AD-Anime.css" />
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -47,16 +47,16 @@
 
     <!-- User Profile & Actions -->
     <div class="user-menu">
-      <div class="user-badge" id="user-badge">
+      <button type="button" class="user-badge user-badge-btn" id="profile-btn" title="Open Profile &amp; Login" aria-label="Open Profile">
         <div class="avatar" id="user-avatar">G</div>
         <div class="user-info">
           <span class="user-name" id="user-name">Guest Explorer</span>
-          <span class="user-role" id="user-role">Guest</span>
+          <span class="user-role" id="user-role">Profile · Guest</span>
         </div>
-      </div>
-      <button type="button" id="logout-btn" class="btn-ghost" title="Sign Out" aria-label="Sign Out">
-        <i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i>
-        <span class="hide-sm" id="auth-action-label">Logout</span>
+      </button>
+      <button type="button" id="logout-btn" class="btn-ghost" title="Login" aria-label="Login">
+        <i class="fa-solid fa-right-to-bracket" id="auth-action-icon" aria-hidden="true"></i>
+        <span class="hide-sm" id="auth-action-label">Login</span>
       </button>
     </div>
   </header>
@@ -180,6 +180,135 @@
     <img id="lightbox-img" src="" alt="Character artwork preview" />
   </div>
 
+  <!-- Profile & Login Modal -->
+  <div id="profile-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title" style="display:none;">
+    <div class="modal-card profile-modal-card">
+      <button type="button" id="profile-close-btn" class="modal-close" aria-label="Close profile modal">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+
+      <div id="profile-auth-view">
+        <div class="profile-auth-header">
+          <div class="profile-brand-logo"><i class="fa-solid fa-fire-flame-curved" aria-hidden="true"></i></div>
+          <h2 id="profile-modal-title">Profile &amp; Login</h2>
+          <p>Sign in or create an account for unlimited searches &amp; personal favorites</p>
+          <span class="profile-security-pill"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> PBKDF2 Encrypted Auth &amp; Lockout Guard</span>
+        </div>
+
+        <div class="profile-auth-tabs" role="tablist" aria-label="Profile authentication">
+          <button type="button" class="profile-tab-btn active" data-auth-tab="login" role="tab" aria-selected="true">Login</button>
+          <button type="button" class="profile-tab-btn" data-auth-tab="signup" role="tab" aria-selected="false">Create Account</button>
+        </div>
+
+        <div id="profile-auth-alert" class="profile-auth-alert" role="alert"></div>
+
+        <form id="profile-login-form" novalidate>
+          <div class="profile-form-group">
+            <label for="login-email">Email Address</label>
+            <div class="profile-input-wrap">
+              <i class="fa-solid fa-envelope profile-input-icon" aria-hidden="true"></i>
+              <input type="email" id="login-email" placeholder="you@example.com" autocomplete="email" maxlength="120" required />
+            </div>
+          </div>
+
+          <div class="profile-form-group">
+            <label for="login-password">Password</label>
+            <div class="profile-input-wrap">
+              <i class="fa-solid fa-lock profile-input-icon" aria-hidden="true"></i>
+              <input type="password" id="login-password" placeholder="Enter your password" autocomplete="current-password" maxlength="128" required />
+              <button type="button" class="profile-toggle-pw" data-target="login-password" aria-label="Show password">
+                <i class="fa-solid fa-eye" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="profile-form-options">
+            <label class="profile-checkbox-label">
+              <input type="checkbox" id="remember-me" checked />
+              <span>Remember Me</span>
+            </label>
+            <span class="profile-hint-muted"><i class="fa-solid fa-lock" aria-hidden="true"></i> Local Browser Auth</span>
+          </div>
+
+          <button type="submit" id="login-submit-btn" class="profile-btn-primary">SIGN IN</button>
+        </form>
+
+        <form id="profile-signup-form" style="display:none;" novalidate>
+          <div class="profile-form-group">
+            <label for="signup-name">Display Name</label>
+            <div class="profile-input-wrap">
+              <i class="fa-solid fa-user profile-input-icon" aria-hidden="true"></i>
+              <input type="text" id="signup-name" placeholder="e.g. GojoSatoru" autocomplete="name" maxlength="50" required />
+            </div>
+          </div>
+
+          <div class="profile-form-group">
+            <label for="signup-email">Email Address</label>
+            <div class="profile-input-wrap">
+              <i class="fa-solid fa-envelope profile-input-icon" aria-hidden="true"></i>
+              <input type="email" id="signup-email" placeholder="you@example.com" autocomplete="email" maxlength="120" required />
+            </div>
+          </div>
+
+          <div class="profile-form-group">
+            <label for="signup-password">Password</label>
+            <div class="profile-input-wrap">
+              <i class="fa-solid fa-lock profile-input-icon" aria-hidden="true"></i>
+              <input type="password" id="signup-password" placeholder="Create a strong password" autocomplete="new-password" maxlength="128" required />
+              <button type="button" class="profile-toggle-pw" data-target="signup-password" aria-label="Show password">
+                <i class="fa-solid fa-eye" aria-hidden="true"></i>
+              </button>
+            </div>
+            <div class="profile-strength-meter"><div id="strength-bar" class="profile-strength-bar"></div></div>
+            <span id="strength-label" class="profile-strength-label">Minimum 8 characters with upper, lower, and number</span>
+            <ul class="profile-password-rules">
+              <li id="rule-len"><i class="fa-regular fa-circle" aria-hidden="true"></i> At least 8 characters</li>
+              <li id="rule-case"><i class="fa-regular fa-circle" aria-hidden="true"></i> Uppercase &amp; lowercase letters</li>
+              <li id="rule-num"><i class="fa-regular fa-circle" aria-hidden="true"></i> At least 1 number</li>
+            </ul>
+          </div>
+
+          <div class="profile-form-group">
+            <label for="signup-confirm">Confirm Password</label>
+            <div class="profile-input-wrap">
+              <i class="fa-solid fa-shield-halved profile-input-icon" aria-hidden="true"></i>
+              <input type="password" id="signup-confirm" placeholder="Repeat password" autocomplete="new-password" maxlength="128" required />
+              <button type="button" class="profile-toggle-pw" data-target="signup-confirm" aria-label="Show password">
+                <i class="fa-solid fa-eye" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" id="signup-submit-btn" class="profile-btn-primary">CREATE ACCOUNT</button>
+        </form>
+      </div>
+
+      <div id="profile-account-view" style="display:none;">
+        <div class="profile-account-header">
+          <div class="profile-account-avatar" id="profile-account-avatar">E</div>
+          <h2 id="profile-account-name">Explorer</h2>
+          <p id="profile-account-email">you@example.com</p>
+          <span class="profile-security-pill" id="profile-account-role"><i class="fa-solid fa-crown" aria-hidden="true"></i> Explorer · Unlimited Search</span>
+        </div>
+
+        <div class="profile-stats-grid">
+          <div class="profile-stat-box">
+            <span class="profile-stat-label">Saved Favorites</span>
+            <strong id="profile-fav-count">0</strong>
+          </div>
+          <div class="profile-stat-box">
+            <span class="profile-stat-label">Search Access</span>
+            <strong>Unlimited</strong>
+          </div>
+        </div>
+
+        <button type="button" id="profile-signout-btn" class="profile-btn-danger">
+          <i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i> Sign Out to Guest Mode
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
@@ -199,7 +328,6 @@
     </div>
   </footer>
 
-  <script src="config.js"></script>
   <script src="AD-Anime.js"></script>
 </body>
 </html>
