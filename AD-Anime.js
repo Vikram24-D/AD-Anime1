@@ -1901,11 +1901,58 @@ function setProfileAuthTab(tabName) {
   if (signupForm) signupForm.style.display = tabName === "signup" ? "block" : "none";
 }
 
+function updateRuleIndicator(id, met) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.toggle("met", met);
+  const icon = el.querySelector("i");
+  if (icon) icon.className = met ? "fa-solid fa-circle-check" : "fa-regular fa-circle";
+}
+
+function updateSignupStrengthUi(passwordValue) {
+  const strengthBar = document.getElementById("strength-bar");
+  const strengthLabel = document.getElementById("strength-label");
+  const result = evaluatePasswordStrength(passwordValue);
+  if (strengthBar) {
+    strengthBar.style.width = result.width;
+    strengthBar.style.backgroundColor = result.color;
+  }
+  if (strengthLabel) strengthLabel.textContent = result.text;
+  updateRuleIndicator("rule-len", result.rules.length);
+  updateRuleIndicator("rule-case", result.rules.mixedCase);
+  updateRuleIndicator("rule-num", result.rules.number);
+}
+
+function resetProfileAuthForms() {
+  const loginForm = document.getElementById("profile-login-form");
+  const signupForm = document.getElementById("profile-signup-form");
+  const rememberInput = document.getElementById("remember-me");
+  const alertEl = document.getElementById("profile-auth-alert");
+
+  if (loginForm) loginForm.reset();
+  if (rememberInput) rememberInput.checked = true;
+  if (signupForm) signupForm.reset();
+  updateSignupStrengthUi("");
+  showProfileAuthAlert(alertEl, "");
+
+  document.querySelectorAll(".profile-toggle-pw").forEach((btn) => {
+    const targetId = btn.getAttribute("data-target");
+    const input = document.getElementById(targetId);
+    if (input) input.type = "password";
+    const icon = btn.querySelector("i");
+    if (icon) icon.className = "fa-solid fa-eye";
+    btn.setAttribute("aria-label", "Show password");
+  });
+}
+
 function openProfileModal(defaultTab = "login") {
   const modal = document.getElementById("profile-modal");
   const authView = document.getElementById("profile-auth-view");
   const accountView = document.getElementById("profile-account-view");
+  const alertEl = document.getElementById("profile-auth-alert");
   if (!modal) return;
+
+  resetProfileAuthForms();
 
   const isGuest = !state.session || state.session.isGuest;
   if (authView) authView.style.display = isGuest ? "block" : "none";
@@ -1913,6 +1960,10 @@ function openProfileModal(defaultTab = "login") {
 
   if (isGuest) {
     setProfileAuthTab(defaultTab);
+    const remainingMs = getLockoutRemainingMs();
+    if (remainingMs > 0) {
+      showProfileAuthAlert(alertEl, `Too many failed sign-in attempts. Locked for ${Math.ceil(remainingMs / 1000)}s.`);
+    }
   } else {
     const avatar = document.getElementById("profile-account-avatar");
     const nameEl = document.getElementById("profile-account-name");
@@ -1930,6 +1981,7 @@ function openProfileModal(defaultTab = "login") {
 function closeProfileModal() {
   const modal = document.getElementById("profile-modal");
   if (modal) modal.style.display = "none";
+  resetProfileAuthForms();
 }
 
 function syncLockoutUi(alertEl, submitBtn) {
@@ -2075,27 +2127,11 @@ function wireProfileAuthModal() {
     const emailInput = document.getElementById("signup-email");
     const passwordInput = document.getElementById("signup-password");
     const confirmInput = document.getElementById("signup-confirm");
-    const strengthBar = document.getElementById("strength-bar");
-    const strengthLabel = document.getElementById("strength-label");
     const submitBtn = document.getElementById("signup-submit-btn");
 
-    const updateRuleIndicator = (id, met) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.classList.toggle("met", met);
-      const icon = el.querySelector("i");
-      if (icon) icon.className = met ? "fa-solid fa-circle-check" : "fa-regular fa-circle";
-    };
-
-    if (passwordInput && strengthBar && strengthLabel) {
+    if (passwordInput) {
       passwordInput.addEventListener("input", () => {
-        const result = evaluatePasswordStrength(passwordInput.value);
-        strengthBar.style.width = result.width;
-        strengthBar.style.backgroundColor = result.color;
-        strengthLabel.textContent = result.text;
-        updateRuleIndicator("rule-len", result.rules.length);
-        updateRuleIndicator("rule-case", result.rules.mixedCase);
-        updateRuleIndicator("rule-num", result.rules.number);
+        updateSignupStrengthUi(passwordInput.value);
       });
     }
 
